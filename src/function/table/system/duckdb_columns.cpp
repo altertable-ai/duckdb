@@ -225,8 +225,7 @@ public:
 		return bound_view ? entry.GetColumnComment(col) : Value();
 	}
 	const Value ColumnTags(idx_t col) override {
-		InsertionOrderPreservingMap<string> empty;
-		return Value::MAP(empty);
+		return Value::MAP(bound_view ? entry.GetColumnTags(col) : InsertionOrderPreservingMap<string>());
 	}
 	bool IsGenerated(idx_t col) override {
 		return false;

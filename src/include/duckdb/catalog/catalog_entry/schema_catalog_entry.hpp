@@ -58,6 +58,10 @@ public:
 
 public:
 	unique_ptr<CreateInfo> GetInfo() const override;
+	//! The tags of the schema as seen by the transaction of the context
+	virtual InsertionOrderPreservingMap<string> GetTags(ClientContext &context) const {
+		return tags;
+	}
 
 	//! The parent schema if this is a nested schema, or nullptr for a top-level schema
 	virtual optional_ptr<SchemaCatalogEntry> GetParentSchema() const {

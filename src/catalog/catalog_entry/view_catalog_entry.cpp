@@ -111,6 +111,10 @@ shared_ptr<ViewColumnInfo> ViewCatalogEntry::GetColumnInfo() const {
 	return view_columns.atomic_load();
 }
 
+InsertionOrderPreservingMap<string> ViewCatalogEntry::GetColumnTags(idx_t column_index) const {
+	return InsertionOrderPreservingMap<string>();
+}
+
 Value ViewCatalogEntry::GetColumnComment(idx_t column_index) {
 	auto view_columns = GetColumnInfo();
 	if (!view_columns) {
