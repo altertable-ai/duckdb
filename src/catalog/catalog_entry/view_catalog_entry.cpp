@@ -111,6 +111,10 @@ shared_ptr<ViewColumnInfo> ViewCatalogEntry::GetColumnInfo() const {
 	return view_columns.atomic_load();
 }
 
+InsertionOrderPreservingMap<string> ViewCatalogEntry::GetColumnTags(idx_t column_index) const {
+	return InsertionOrderPreservingMap<string>();
+}
+
 Value ViewCatalogEntry::GetColumnComment(idx_t column_index) {
 	auto view_columns = GetColumnInfo();
 	if (!view_columns) {
@@ -159,8 +163,8 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(), ParentSchema().name, nullptr, aliases,
-		                 columns->types, columns->names);
+		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(), ParentSchema().GetSchemaPath(), nullptr,
+		                 aliases, columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {
 		bind_state = prev_bind_state;
