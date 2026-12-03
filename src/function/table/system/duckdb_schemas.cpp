@@ -101,7 +101,7 @@ void DuckDBSchemasFunction(ClientContext &context, TableFunctionInput &data_p, D
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(entry.catalog.GetOid())));
 		schema_name.Append(Value(entry.name));
 		comment.Append(Value(entry.comment));
-		tags.Append(Value::MAP(entry.tags));
+		tags.Append(Value::MAP(entry.GetTags(context)));
 		internal.Append(Value::BOOLEAN(entry.internal));
 		sql.Append(Value());
 		auto parent = entry.GetParentSchema();
