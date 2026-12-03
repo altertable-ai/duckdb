@@ -131,12 +131,14 @@ FROM read_parquet('{TEST_DIR}/prefetch_nested_variant.parquet') WHERE v.a::INT =
 
 # each chunk is registered one time
 # in the second row group the filter step fetches the chunks, the second field does not fetch them again
+# v is shredded as an INTEGER, so the keys can only be in v.value and v.typed_value is not registered:
+# in the first row group it is read along in the gap between the registered chunks
 query ITTT
 SELECT row_group_id, fully_filtered, strategy, prefetch_groups FROM duckdb_logs_parsed('ParquetPrefetch')
 WHERE file_path LIKE '%prefetch_nested_variant.parquet' ORDER BY row_group_id
 ----
-0	true	column_wise_eager	[[v.metadata, v.value, v.typed_value, payload]]
-1	false	prefetch_filters	[[v.metadata, v.value, v.typed_value], [payload]]
+0	true	column_wise_eager	[[v.metadata, v.value, *v.typed_value*, payload]]
+1	false	prefetch_filters	[[v.metadata, v.value], [payload]]
 
 query T
 SELECT no_byte_read_twice('prefetch_nested_variant.parquet')

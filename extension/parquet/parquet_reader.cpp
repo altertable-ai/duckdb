@@ -150,7 +150,7 @@ static string ParquetColumnChunkName(const duckdb_parquet::ColumnChunk &chunk) {
 	if (path.empty()) {
 		return string();
 	}
-	return StringUtil::Join(path, ".", [](const duckdb_parquet::ParquetString &part) { return string(part); });
+	return StringUtil::Join(path, ".");
 }
 
 void ParquetLoggerPrefetchMetrics::GeneratePrefetchGroup(ThriftFileTransport &trans,
