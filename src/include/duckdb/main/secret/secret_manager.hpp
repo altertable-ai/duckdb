@@ -124,6 +124,10 @@ public:
 	DUCKDB_API unique_ptr<SecretEntry> RegisterSecret(CatalogTransaction transaction,
 	                                                  unique_ptr<const BaseSecret> secret, OnCreateConflict on_conflict,
 	                                                  SecretPersistType persist_type, const string &storage = "");
+	//! Replace a temporary secret even when the configuration is locked: lets the embedder refresh the credentials of a
+	//! secret it created before locking the configuration
+	DUCKDB_API unique_ptr<SecretEntry> ReplaceTemporarySecretUnlocked(CatalogTransaction transaction,
+	                                                                  unique_ptr<const BaseSecret> secret);
 	//! Create a secret from a CreateSecretInfo
 	DUCKDB_API unique_ptr<SecretEntry> CreateSecret(ClientContext &context, const CreateSecretInput &info);
 	//! The Bind for create secret is done by the secret manager

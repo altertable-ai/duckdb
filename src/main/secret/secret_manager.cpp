@@ -164,6 +164,13 @@ unique_ptr<SecretEntry> SecretManager::RegisterSecret(CatalogTransaction transac
 	return RegisterSecretInternal(transaction, std::move(secret), on_conflict, persist_type, Identifier(storage));
 }
 
+unique_ptr<SecretEntry> SecretManager::ReplaceTemporarySecretUnlocked(CatalogTransaction transaction,
+                                                                      unique_ptr<const BaseSecret> secret) {
+	InitializeSecrets(transaction);
+	return RegisterSecretInternal(transaction, std::move(secret), OnCreateConflict::REPLACE_ON_CONFLICT,
+	                              SecretPersistType::TEMPORARY, Identifier());
+}
+
 unique_ptr<SecretEntry> SecretManager::RegisterSecretInternal(CatalogTransaction transaction,
                                                               unique_ptr<const BaseSecret> secret,
                                                               OnCreateConflict on_conflict,
