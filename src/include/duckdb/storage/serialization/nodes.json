@@ -766,7 +766,17 @@
         "id": 113,
         "name": "bound_schema",
         "type": "vector<MultiFileColumnDefinition>"
+      },
+      {
+        "id": 114,
+        "name": "path_template",
+        "type": "string"
       }
+    ],
+    "finalize_deserialization": [
+      "if (!result.path_template.empty()) {",
+      "\tresult.SetPathTemplate(result.path_template);",
+      "}"
     ],
     "pointer_type": "none"
   },

@@ -17,12 +17,15 @@
 
 namespace duckdb {
 struct MultiFilePushdownInfo;
+class PathTemplate;
 
 struct HivePartitioningFilterInfo {
 	identifier_map_t<column_t> column_map;
 	Identifier filename_column;
 	bool hive_enabled;
 	bool filename_enabled;
+	//! (Optional) The path template whose placeholders are columns
+	shared_ptr<const PathTemplate> path_template;
 };
 
 class HivePartitioning {

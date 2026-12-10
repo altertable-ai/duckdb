@@ -2271,7 +2271,8 @@ static void GlobFilesInternal(FileSystem &fs, const string &path, const string &
 
 struct LocalGlobResult : public LazyMultiFileList {
 public:
-	LocalGlobResult(LocalFileSystem &fs, const string &path, FileGlobOptions options, optional_ptr<FileOpener> opener);
+	LocalGlobResult(LocalFileSystem &fs, const string &path, FileGlobOptions options, optional_ptr<FileOpener> opener,
+	                shared_ptr<GlobDirectoryFilter> directory_filter = nullptr);
 
 protected:
 	bool ExpandNextPath() const override;
@@ -2280,6 +2281,8 @@ private:
 	LocalFileSystem &fs;
 	string path;
 	optional_ptr<FileOpener> opener;
+	//! (Optional) The folders the glob can skip
+	shared_ptr<GlobDirectoryFilter> directory_filter;
 	vector<PathSplit> splits;
 	bool absolute_path = false;
 	mutable std::priority_queue<ExpandDirectory> expand_directories;
@@ -2287,9 +2290,9 @@ private:
 };
 
 LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, FileGlobOptions options_p,
-                                 optional_ptr<FileOpener> opener)
+                                 optional_ptr<FileOpener> opener, shared_ptr<GlobDirectoryFilter> directory_filter_p)
     : LazyMultiFileList(FileOpener::TryGetClientContext(opener)), fs(fs), path(fs.ExpandPath(path_p, opener)),
-      opener(opener) {
+      opener(opener), directory_filter(std::move(directory_filter_p)) {
 	if (path.empty()) {
 		finished = true;
 		return;
@@ -2427,6 +2430,9 @@ bool LocalGlobResult::ExpandNextPath() const {
 				vector<OpenFileInfo> child_directories;
 				GlobFilesInternal(fs, current_path, next_component, true, child_directories);
 				for (auto &file : child_directories) {
+					if (directory_filter && !directory_filter->MayContainMatches(file.path)) {
+						continue;
+					}
 					expand_directories.emplace(std::move(file.path), split_index + 1);
 				}
 			}
@@ -2437,7 +2443,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 
 unique_ptr<MultiFileList> LocalFileSystem::GlobFilesExtended(const string &path, const FileGlobInput &input,
                                                              optional_ptr<FileOpener> opener) {
-	return make_uniq<LocalGlobResult>(*this, path, FileGlobOptions::ALLOW_EMPTY, opener);
+	return make_uniq<LocalGlobResult>(*this, path, FileGlobOptions::ALLOW_EMPTY, opener, input.directory_filter);
 }
 
 unique_ptr<FileSystem> FileSystem::CreateLocal() {
