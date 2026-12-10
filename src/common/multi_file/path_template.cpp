@@ -148,11 +148,9 @@ LogicalType PathTemplate::Column::GetType() const {
 	return is_timestamp ? LogicalType::TIMESTAMP_TZ : LogicalType::VARCHAR;
 }
 
-PathTemplate::PathTemplate() {
-}
+PathTemplate::PathTemplate() = default;
 
-PathTemplate::~PathTemplate() {
-}
+PathTemplate::~PathTemplate() = default;
 
 shared_ptr<PathTemplate> PathTemplate::Parse(const string &path_template) {
 	auto result = shared_ptr<PathTemplate>(new PathTemplate());
@@ -559,9 +557,9 @@ public:
 	      template_columns(std::move(template_columns_p)) {
 	}
 
-	//! Keep "filter" if it is false for a file whose template columns are all NULL - a file below a folder is either
-	//! one whose values the folder tells about, or one that does not match the template at all
-	bool AddFilter(const Expression &filter) {
+	//! Keep "filter" if it only references template columns and is false when they are all NULL: a file below a
+	//! folder either has the values the folder spells, or does not match the template and has NULL in every column
+	void AddFilter(const Expression &filter) {
 		bool references_template = false;
 		bool references_other = false;
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &ref) {
@@ -572,18 +570,15 @@ public:
 			}
 		});
 		if (!references_template || references_other) {
-			return false;
+			return;
 		}
-		auto copy = filter.Copy();
 		vector<PathTemplate::ColumnDomain> null_domains(path_template->GetColumns().size());
 		for (auto &domain : null_domains) {
 			domain.kind = PathTemplate::ColumnDomain::Kind::NULL_ONLY;
 		}
-		if (!CannotBeTrueWithConstants(*copy, null_domains)) {
-			return false;
+		if (CannotBeTrueWithConstants(filter, null_domains)) {
+			filters.push_back(filter.Copy());
 		}
-		filters.push_back(filter.Copy());
-		return true;
 	}
 
 	bool MayContainMatches(const string &directory) const override {
@@ -593,8 +588,8 @@ public:
 		case PathTemplate::DirectoryMatch::UNKNOWN:
 			return true;
 		case PathTemplate::DirectoryMatch::MISMATCH:
-			// every filter we kept is false when the template columns are NULL
-			return filters.empty();
+			// no file below matches the template, and every kept filter is false when its columns are NULL
+			return false;
 		case PathTemplate::DirectoryMatch::MATCH:
 			break;
 		}
@@ -769,12 +764,11 @@ private:
 			}
 		}
 		// anything else: substitute the values the folder fixes, and evaluate
-		auto copy = expr.Copy();
-		return CannotBeTrueWithConstants(*copy, domains);
+		return CannotBeTrueWithConstants(expr, domains);
 	}
 
 	//! Replace the template columns of "expr" with the values the domains fix, and evaluate it
-	bool CannotBeTrueWithConstants(Expression &expr, const vector<PathTemplate::ColumnDomain> &domains) const {
+	bool CannotBeTrueWithConstants(const Expression &expr, const vector<PathTemplate::ColumnDomain> &domains) const {
 		bool substituted_all = true;
 		std::function<void(unique_ptr<Expression> &)> substitute = [&](unique_ptr<Expression> &child) {
 			auto column_index = TemplateColumn(*child);
@@ -804,7 +798,6 @@ private:
 				break;
 			}
 		};
-		// the expression itself can be a column reference
 		auto root = expr.Copy();
 		substitute(root);
 		if (!substituted_all || !root->IsFoldable()) {

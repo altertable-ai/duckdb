@@ -2272,7 +2272,7 @@ static void GlobFilesInternal(FileSystem &fs, const string &path, const string &
 struct LocalGlobResult : public LazyMultiFileList {
 public:
 	LocalGlobResult(LocalFileSystem &fs, const string &path, FileGlobOptions options, optional_ptr<FileOpener> opener,
-	                shared_ptr<GlobDirectoryFilter> directory_filter = nullptr);
+	                shared_ptr<GlobDirectoryFilter> directory_filter);
 
 protected:
 	bool ExpandNextPath() const override;

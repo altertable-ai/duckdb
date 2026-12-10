@@ -419,9 +419,8 @@ unique_ptr<MultiFileList> GlobMultiFileList::ComplexFilterPushdown(ClientContext
 	if (!directory_filter) {
 		return MultiFileList::ComplexFilterPushdown(context_p, options, info, filters);
 	}
-	// glob again, skipping the folders the filters rule out - a file system that can't skip them lists them, and
-	// their files are pruned below like any other
-	// the filters can rule out every file: that is an empty result, not a missing path
+	// glob again, skipping the folders the filters rule out - the files are still pruned one by one below. The filters
+	// can rule out every file: that is an empty result, not a missing path
 	auto input = glob_input;
 	input.allow_empty = true;
 	input.directory_filter = std::move(directory_filter);

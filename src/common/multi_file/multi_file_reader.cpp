@@ -533,7 +533,7 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
 		}
-		// the path itself is the template: it is read where the path is, before the files are globbed
+		// the template is read with the path, before the files are globbed - see MultiFileBindInterface
 		if (BooleanValue::Get(val) && options.path_template.empty()) {
 			throw InvalidInputException("path_template is not supported by this function");
 		}
@@ -775,10 +775,9 @@ void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &file
 		}
 	}
 
-	// Add generated constant columns from the placeholders of the path template - they are resolved like hive
-	// partitioning columns, with their values read from the path by the template
-	if (!options.path_template.empty()) {
-		auto path_template = options.GetPathTemplate();
+	// Add the columns of the path template's placeholders - resolved like hive partitioning columns
+	auto path_template = options.GetPathTemplate();
+	if (path_template) {
 		for (auto &column : path_template->GetColumns()) {
 			auto type = column.GetType();
 			Identifier name(column.name);
@@ -802,7 +801,7 @@ void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &file
 						                      bind_data.schema[index].name.GetIdentifierName(),
 						                      bind_data.schema[index].type.ToString(), type.ToString());
 					}
-					// the placeholder overrides the column of the same name in the file
+					// placeholder column also exists in file - override
 					return_types[index] = type;
 				} else {
 					index = names.size();
@@ -846,8 +845,14 @@ static bool TryResolvePreOpenConstant(column_t column_id, const string &file_pat
 	if (hp == hive.end()) {
 		return false;
 	}
-	if (!file_options.path_template.empty()) {
-		return file_options.TryGetPartitionValue(file_path, hp->value, context, out_constant);
+	auto path_template = file_options.GetPathTemplate();
+	if (path_template) {
+		auto column = path_template->FindColumn(hp->value);
+		if (!column.IsValid()) {
+			return false;
+		}
+		out_constant = path_template->GetValues(file_path)[column.GetIndex()];
+		return true;
 	}
 	if (!hive_partitions_parsed) {
 		hive_partitions = HivePartitioning::Parse(file_path);
@@ -1743,20 +1748,6 @@ shared_ptr<const PathTemplate> MultiFileOptions::GetPathTemplate() const {
 		throw InternalException("MultiFileOptions: path_template is set but was not parsed");
 	}
 	return parsed_path_template;
-}
-
-bool MultiFileOptions::TryGetPartitionValue(const string &file_path, const string &column, ClientContext &context,
-                                            Value &result) const {
-	auto parsed = GetPathTemplate();
-	if (!parsed) {
-		return false;
-	}
-	auto index = parsed->FindColumn(column);
-	if (!index.IsValid()) {
-		return false;
-	}
-	result = parsed->GetValues(file_path)[index.GetIndex()];
-	return true;
 }
 
 Value MultiFileOptions::GetHivePartitionValue(const string &value, const string &key, ClientContext &context) const {

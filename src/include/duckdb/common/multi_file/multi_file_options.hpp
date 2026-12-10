@@ -69,11 +69,6 @@ struct MultiFileOptions {
 	// Default/configurable name of the column containing the file names
 	static constexpr const char *DEFAULT_FILENAME_COLUMN = "filename";
 	string filename_column = DEFAULT_FILENAME_COLUMN;
-
-private:
-	shared_ptr<const PathTemplate> parsed_path_template;
-
-public:
 	// These are used to pass options through custom multifilereaders
 	case_insensitive_map_t<Value> custom_options;
 
@@ -112,14 +107,15 @@ public:
 	DUCKDB_API void SetPathTemplate(const string &path_template);
 	//! The parsed path template, or nullptr
 	DUCKDB_API shared_ptr<const PathTemplate> GetPathTemplate() const;
-	//! The value of a template or hive partitioning column for a file, if the file has one
-	DUCKDB_API bool TryGetPartitionValue(const string &file_path, const string &column, ClientContext &context,
-	                                     Value &result) const;
 	//! Whether the global schema is a union of the schemas of several files - individual files are then allowed to
 	//! be missing columns that are present in the global schema
 	bool SchemaIsUnion() const {
 		return union_by_name || (maximum_sample_files > 1 && sampled_schema_is_union);
 	}
+
+private:
+	//! "path_template", parsed - set together with it by SetPathTemplate
+	shared_ptr<const PathTemplate> parsed_path_template;
 };
 
 } // namespace duckdb
