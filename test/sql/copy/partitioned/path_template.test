@@ -169,3 +169,7 @@ statement error
 SELECT * FROM read_csv(['{TEST_DIR}/pt/region={region}/*/*/*/*.csv', '{TEST_DIR}/pt/*.csv'], path_template = true)
 ----
 path_template requires exactly one path
+
+# older versions read the database in storage compatibility tests, and lack path_template
+statement ok
+DROP VIEW logs;
