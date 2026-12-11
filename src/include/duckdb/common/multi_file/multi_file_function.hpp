@@ -121,6 +121,12 @@ public:
 		return bind_data.file_options.allow_empty && bind_data.file_list->IsEmpty();
 	}
 
+	//! Whether "file_list" holds exactly "count" files. It lists at most one file past them, where counting every
+	//! file would list all of a glob's files
+	static bool HasFileCount(const MultiFileList &file_list, idx_t count) {
+		return file_list.GetFileCount(count + 1).count == count;
+	}
+
 	static unique_ptr<FunctionData> MultiFileBindInternal(ClientContext &context,
 	                                                      unique_ptr<MultiFileReader> multi_file_reader_p,
 	                                                      shared_ptr<MultiFileList> multi_file_list_p,
@@ -881,7 +887,7 @@ public:
 			for (auto &reader : bind_data.union_readers) {
 				result->readers.push_back(make_uniq<MultiFileReaderData>(reader));
 			}
-			if (result->readers.size() != file_list.GetTotalFileCount()) {
+			if (!HasFileCount(file_list, result->readers.size())) {
 				result->readers.clear();
 			}
 		} else if (bind_data.initial_reader) {
@@ -1259,7 +1265,7 @@ public:
 		const bool multiple_files = bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES;
 		// multiple files: only if every file was opened at bind (union_by_name, maximum_sample_files or
 		// maximum_files_for_stats)
-		if (multiple_files && bind_data.union_readers.size() != bind_data.file_list->GetTotalFileCount()) {
+		if (multiple_files && !HasFileCount(*bind_data.file_list, bind_data.union_readers.size())) {
 			return nullptr;
 		}
 		auto get_statistics = [&](BaseUnionData &reader) {
@@ -1392,7 +1398,7 @@ public:
 		const bool opened_for_statistics =
 		    data.file_options.union_by_name || data.union_readers.size() > 1 || !data.initial_reader;
 		if (!data.union_readers.empty() && opened_for_statistics &&
-		    data.union_readers.size() == data.file_list->GetTotalFileCount()) {
+		    HasFileCount(*data.file_list, data.union_readers.size())) {
 			// check if we can get a cardinality estimate from the (already opened) union readers
 			bool has_exact_cardinality = true;
 			idx_t cardinality = 0;

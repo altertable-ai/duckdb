@@ -9,6 +9,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 #include <algorithm>
 #include "duckdb/main/client_context.hpp"
@@ -21,6 +22,62 @@ MultiFilePushdownInfo::MultiFilePushdownInfo(TableIndex table_index, const vecto
 	for (auto &col_id : column_indexes) {
 		column_ids.push_back(col_id.GetPrimaryIndex());
 	}
+}
+
+//! The columns whose values are read from a file's path, by name. Hive partition columns are left out: their names are
+//! only known from the paths themselves.
+static identifier_set_t GetPathColumns(const MultiFileOptions &options) {
+	identifier_set_t result;
+	if (options.filename) {
+		result.insert(Identifier(options.filename_column));
+	}
+	auto path_template = options.GetPathTemplate();
+	if (path_template) {
+		for (auto &column : path_template->GetColumns()) {
+			result.insert(Identifier(column.name));
+		}
+	}
+	return result;
+}
+
+//! Whether pushing down filters on "filter_columns" can prune files by their path. A filter that reads no path column
+//! keeps every file, so the files don't need to be listed for it - listing them all expands a lazy glob in full while
+//! the query is planned, before a LIMIT can stop the scan early.
+static bool FiltersMayPruneFiles(const MultiFileOptions &options, const vector<Identifier> &filter_columns) {
+	if (filter_columns.empty()) {
+		return false;
+	}
+	if (options.hive_partitioning) {
+		return true;
+	}
+	auto path_columns = GetPathColumns(options);
+	for (auto &column : filter_columns) {
+		if (path_columns.find(column) != path_columns.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The names of the scanned columns that "filters" read
+static vector<Identifier> GetFilterColumns(const MultiFilePushdownInfo &info,
+                                           const vector<unique_ptr<Expression>> &filters) {
+	vector<Identifier> result;
+	for (auto &filter : filters) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    *filter, [&](const BoundColumnRefExpression &ref) {
+			    auto binding = ref.Binding();
+			    if (ref.Depth() != 0 || binding.table_index != info.table_index) {
+				    return;
+			    }
+			    auto index = binding.column_index.GetIndex();
+			    if (index >= info.column_ids.size() || IsVirtualColumn(info.column_ids[index])) {
+				    return;
+			    }
+			    result.push_back(info.column_names[info.column_ids[index]]);
+		    });
+	}
+	return result;
 }
 
 // Helper method to do Filter Pushdown into a MultiFileList
@@ -195,6 +252,9 @@ unique_ptr<MultiFileList> MultiFileList::ComplexFilterPushdown(ClientContext &co
 	if (!options.hive_partitioning && !options.filename && options.path_template.empty()) {
 		return nullptr;
 	}
+	if (!FiltersMayPruneFiles(options, GetFilterColumns(info, filters))) {
+		return nullptr;
+	}
 
 	// FIXME: don't copy list until first file is filtered
 	auto file_copy = GetAllFiles();
@@ -215,6 +275,16 @@ MultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_pushd
 	auto &filters = dynamic_pushdown_info.filters;
 
 	if (!options.hive_partitioning && !options.filename && options.path_template.empty()) {
+		return nullptr;
+	}
+	vector<Identifier> filter_columns;
+	for (auto &entry : filters) {
+		auto primary_index = column_indexes[entry.GetIndex()].GetPrimaryIndex();
+		if (!IsVirtualColumn(primary_index)) {
+			filter_columns.push_back(names[primary_index]);
+		}
+	}
+	if (!FiltersMayPruneFiles(options, filter_columns)) {
 		return nullptr;
 	}
 
