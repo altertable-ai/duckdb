@@ -111,6 +111,35 @@ EXPLAIN ANALYZE SELECT * FROM logs WHERE day > TIMESTAMPTZ '2026-12-01 00:00:00+
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2.*
 
+# filters that read no template column prune no file by its path - the files are not all listed for them
+query III
+SELECT region, day, i FROM logs WHERE i = 7
+----
+NULL	NULL	7
+
+query I
+SELECT count(*) FROM (SELECT * FROM logs LIMIT 3)
+----
+3
+
+# next to a filter on a template column, they still prune
+query II
+EXPLAIN ANALYZE SELECT * FROM logs WHERE i = 1 AND day > TIMESTAMPTZ '2026-12-01 00:00:00+00'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+query I
+SELECT count(*) FROM logs WHERE i = 1 AND day > TIMESTAMPTZ '2026-12-01 00:00:00+00'
+----
+2
+
+# so does a filter on the file name column
+query II
+EXPLAIN ANALYZE SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}/y={day:%Y/m=%m/d=%d}/*.csv', path_template = true, filename = true)
+WHERE filename LIKE '%region=eu/y=2026/m=12/d=08/%'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
 # a template made of text placeholders, and a file name placeholder
 query III
 SELECT DISTINCT region, year, part
