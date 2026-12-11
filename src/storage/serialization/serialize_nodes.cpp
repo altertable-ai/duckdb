@@ -472,6 +472,7 @@ void MultiFileOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(111, "file_row_number", file_row_number);
 	serializer.WriteProperty<Value>(112, "column_statistics", column_statistics);
 	serializer.WritePropertyWithDefault<vector<MultiFileColumnDefinition>>(113, "bound_schema", bound_schema);
+	serializer.WritePropertyWithDefault<string>(114, "path_template", path_template);
 }
 
 MultiFileOptions MultiFileOptions::Deserialize(Deserializer &deserializer) {
@@ -490,6 +491,10 @@ MultiFileOptions MultiFileOptions::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithDefault<bool>(111, "file_row_number", result.file_row_number);
 	deserializer.ReadProperty<Value>(112, "column_statistics", result.column_statistics);
 	deserializer.ReadPropertyWithDefault<vector<MultiFileColumnDefinition>>(113, "bound_schema", result.bound_schema);
+	deserializer.ReadPropertyWithDefault<string>(114, "path_template", result.path_template);
+	if (!result.path_template.empty()) {
+		result.SetPathTemplate(result.path_template);
+	}
 	return result;
 }
 

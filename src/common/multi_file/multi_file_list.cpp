@@ -2,6 +2,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/multi_file/path_template.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/main/config.hpp"
@@ -35,6 +36,7 @@ bool PushdownInternal(ClientContext &context, const MultiFileOptions &options, M
 	filter_info.hive_enabled = options.hive_partitioning;
 	filter_info.filename_enabled = options.filename;
 	filter_info.filename_column = Identifier(options.filename_column);
+	filter_info.path_template = options.GetPathTemplate();
 
 	auto start_files = expanded_files.size();
 	HivePartitioning::ApplyFiltersToFileList(context, expanded_files, filters, filter_info, info);
@@ -190,7 +192,7 @@ bool MultiFileList::Scan(MultiFileListScanData &iterator, OpenFileInfo &result_f
 unique_ptr<MultiFileList> MultiFileList::ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &options,
                                                                MultiFilePushdownInfo &info,
                                                                vector<unique_ptr<Expression>> &filters) const {
-	if (!options.hive_partitioning && !options.filename) {
+	if (!options.hive_partitioning && !options.filename && options.path_template.empty()) {
 		return nullptr;
 	}
 
@@ -212,7 +214,7 @@ MultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_pushd
 	auto &context = dynamic_pushdown_info.context;
 	auto &filters = dynamic_pushdown_info.filters;
 
-	if (!options.hive_partitioning && !options.filename) {
+	if (!options.hive_partitioning && !options.filename && options.path_template.empty()) {
 		return nullptr;
 	}
 
@@ -403,6 +405,29 @@ vector<OpenFileInfo> GlobMultiFileList::GetDisplayFileList(optional_idx max_file
 		result.emplace_back(glob);
 	}
 	return result;
+}
+
+unique_ptr<MultiFileList> GlobMultiFileList::ComplexFilterPushdown(ClientContext &context_p,
+                                                                   const MultiFileOptions &options,
+                                                                   MultiFilePushdownInfo &info,
+                                                                   vector<unique_ptr<Expression>> &filters) const {
+	auto path_template = options.GetPathTemplate();
+	if (!path_template || filters.empty()) {
+		return MultiFileList::ComplexFilterPushdown(context_p, options, info, filters);
+	}
+	auto directory_filter = PathTemplate::CreateDirectoryFilter(path_template, context_p, info, filters);
+	if (!directory_filter) {
+		return MultiFileList::ComplexFilterPushdown(context_p, options, info, filters);
+	}
+	// glob again, skipping the folders the filters rule out - the files are still pruned one by one below. The filters
+	// can rule out every file: that is an empty result, not a missing path
+	auto input = glob_input;
+	input.allow_empty = true;
+	input.directory_filter = std::move(directory_filter);
+	GlobMultiFileList pruned_list(context, globs, std::move(input));
+	auto files = pruned_list.GetAllFiles();
+	PushdownInternal(context_p, options, info, filters, files);
+	return make_uniq<SimpleMultiFileList>(std::move(files));
 }
 
 bool GlobMultiFileList::ExpandNextPath() const {

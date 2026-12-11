@@ -204,6 +204,10 @@ public:
 	GlobMultiFileList(ClientContext &context, vector<OpenFileInfo> globs, FileGlobInput input);
 
 	vector<OpenFileInfo> GetDisplayFileList(optional_idx max_files = optional_idx()) const override;
+	//! With a path template, the filters on its columns also skip the folders they rule out while globbing
+	unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &options,
+	                                                MultiFilePushdownInfo &info,
+	                                                vector<unique_ptr<Expression>> &filters) const override;
 
 protected:
 	bool ExpandNextPath() const override;

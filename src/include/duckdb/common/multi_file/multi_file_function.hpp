@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/multi_file/path_template.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
@@ -268,7 +269,22 @@ public:
 			}
 		}
 
-		auto file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		// with path_template, the path is a template: its placeholders are columns, and the files are those of the
+		// glob it stands for
+		shared_ptr<MultiFileList> file_list;
+		auto path_template = input.named_parameters.find("path_template");
+		if (path_template != input.named_parameters.end() && !path_template->second.IsNull() &&
+		    BooleanValue::Get(path_template->second)) {
+			auto paths = multi_file_reader->ParseFileList(input.inputs[0]);
+			if (paths.size() != 1) {
+				throw BinderException("path_template requires exactly one path");
+			}
+			file_options.SetPathTemplate(paths[0].path);
+			vector<string> globs {file_options.GetPathTemplate()->GetGlob()};
+			file_list = multi_file_reader->CreateFileList(context, globs, glob_input);
+		} else {
+			file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		}
 
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
@@ -281,6 +297,13 @@ public:
 				continue;
 			}
 			throw NotImplementedException("Unimplemented option %s", kv.first);
+		}
+		if (!file_options.path_template.empty()) {
+			if (file_options.hive_partitioning) {
+				throw BinderException("path_template cannot be combined with hive_partitioning");
+			}
+			// the template says which folders hold values
+			file_options.auto_detect_hive_partitioning = false;
 		}
 		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), return_types, names,
 		                             std::move(file_options), std::move(options), std::move(interface));

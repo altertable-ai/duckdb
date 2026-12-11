@@ -17,6 +17,7 @@ namespace duckdb {
 class BaseStatistics;
 struct BindInfo;
 class MultiFileList;
+class PathTemplate;
 
 enum class MultiFileColumnMappingMode : uint8_t { BY_NAME, BY_FIELD_ID };
 
@@ -61,6 +62,9 @@ struct MultiFileOptions {
 	Value column_statistics;
 
 	case_insensitive_map_t<LogicalType> hive_types_schema;
+	//! (Optional) The path template given with "path_template": the path the files were globbed from, whose
+	//! placeholders are columns (see PathTemplate). Empty when the path is a plain glob
+	string path_template;
 
 	// Default/configurable name of the column containing the file names
 	static constexpr const char *DEFAULT_FILENAME_COLUMN = "filename";
@@ -99,11 +103,19 @@ struct MultiFileOptions {
 	DUCKDB_API void SetMaximumSampleFiles(const Identifier &key, const Value &val);
 	//! Set "maximum_sample_files" from an option value, returning false if it is not a valid count
 	DUCKDB_API bool TrySetMaximumSampleFiles(const Value &val);
+	//! Set the path template - throws if it is not a valid one
+	DUCKDB_API void SetPathTemplate(const string &path_template);
+	//! The parsed path template, or nullptr
+	DUCKDB_API shared_ptr<const PathTemplate> GetPathTemplate() const;
 	//! Whether the global schema is a union of the schemas of several files - individual files are then allowed to
 	//! be missing columns that are present in the global schema
 	bool SchemaIsUnion() const {
 		return union_by_name || (maximum_sample_files > 1 && sampled_schema_is_union);
 	}
+
+private:
+	//! "path_template", parsed - set together with it by SetPathTemplate
+	shared_ptr<const PathTemplate> parsed_path_template;
 };
 
 } // namespace duckdb

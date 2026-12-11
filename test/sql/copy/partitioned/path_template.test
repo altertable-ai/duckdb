@@ -1,0 +1,175 @@
+# name: test/sql/copy/partitioned/path_template.test
+# description: read files whose paths hold column values, described by a path template
+# group: [partitioned]
+
+statement ok
+COPY (
+	SELECT region, y, m, d, i
+	FROM (VALUES ('eu'), ('us')) r(region),
+	     (VALUES ('2026', '11', '30'), ('2026', '12', '01'), ('2026', '12', '08'), ('2025', '02', '28')) t(y, m, d),
+	     range(2) tbl(i)
+) TO '{TEST_DIR}/pt' (FORMAT CSV, PARTITION_BY (region, y, m, d));
+
+# a file the glob matches but the template does not: its template columns are NULL
+statement ok
+COPY (SELECT 'eu' AS region, 'x' AS y, '12' AS m, '01' AS d, 7 AS i) TO '{TEST_DIR}/pt' (FORMAT CSV, PARTITION_BY (region, y, m, d), OVERWRITE_OR_IGNORE);
+
+query IIII
+SELECT region, day, count(*), sum(i)
+FROM read_csv('{TEST_DIR}/pt/region={region}/y={day:%Y/m=%m/d=%d}/*.csv', path_template = true)
+GROUP BY ALL ORDER BY ALL
+----
+eu	2025-02-28 00:00:00+00	2	1
+eu	2026-11-30 00:00:00+00	2	1
+eu	2026-12-01 00:00:00+00	2	1
+eu	2026-12-08 00:00:00+00	2	1
+us	2025-02-28 00:00:00+00	2	1
+us	2026-11-30 00:00:00+00	2	1
+us	2026-12-01 00:00:00+00	2	1
+us	2026-12-08 00:00:00+00	2	1
+NULL	NULL	1	7
+
+query I
+SELECT typeof(day) FROM read_csv('{TEST_DIR}/pt/region={region}/y={day:%Y/m=%m/d=%d}/*.csv', path_template = true) LIMIT 1
+----
+TIMESTAMP WITH TIME ZONE
+
+statement ok
+CREATE VIEW logs AS
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}/y={day:%Y/m=%m/d=%d}/*.csv', path_template = true);
+
+query III
+SELECT region, day, i FROM logs WHERE day IS NULL
+----
+NULL	NULL	7
+
+query II
+SELECT region, day FROM logs WHERE day > TIMESTAMPTZ '2026-12-01 00:00:00+00' GROUP BY ALL ORDER BY ALL
+----
+eu	2026-12-08 00:00:00+00
+us	2026-12-08 00:00:00+00
+
+query II
+SELECT region, day FROM logs WHERE day >= TIMESTAMPTZ '2026-12-01 00:00:00+00' AND region = 'us' GROUP BY ALL ORDER BY ALL
+----
+us	2026-12-01 00:00:00+00
+us	2026-12-08 00:00:00+00
+
+query II
+SELECT region, day FROM logs WHERE TIMESTAMPTZ '2026-01-01 00:00:00+00' > day GROUP BY ALL ORDER BY ALL
+----
+eu	2025-02-28 00:00:00+00
+us	2025-02-28 00:00:00+00
+
+query II
+SELECT region, day FROM logs
+WHERE day BETWEEN TIMESTAMPTZ '2026-11-01 00:00:00+00' AND TIMESTAMPTZ '2026-11-30 23:59:59+00' AND region IN ('eu')
+GROUP BY ALL ORDER BY ALL
+----
+eu	2026-11-30 00:00:00+00
+
+query II
+SELECT region, day FROM logs
+WHERE day = TIMESTAMPTZ '2025-02-28 00:00:00+00' OR (region = 'eu' AND day > TIMESTAMPTZ '2026-12-05 00:00:00+00')
+GROUP BY ALL ORDER BY ALL
+----
+eu	2025-02-28 00:00:00+00
+eu	2026-12-08 00:00:00+00
+us	2025-02-28 00:00:00+00
+
+query II
+SELECT region, day FROM logs WHERE day IN (TIMESTAMPTZ '2026-12-08 00:00:00+00', TIMESTAMPTZ '2025-02-28 00:00:00+00') AND region <> 'eu'
+GROUP BY ALL ORDER BY ALL
+----
+us	2025-02-28 00:00:00+00
+us	2026-12-08 00:00:00+00
+
+query II
+SELECT region, day FROM logs WHERE strftime(day, '%m') = '11' GROUP BY ALL ORDER BY ALL
+----
+eu	2026-11-30 00:00:00+00
+us	2026-11-30 00:00:00+00
+
+query I
+SELECT count(*) FROM logs WHERE day > TIMESTAMPTZ '2030-01-01 00:00:00+00'
+----
+0
+
+# a filter in a parameter, bound when the statement is executed
+statement ok
+PREPARE recent AS SELECT DISTINCT region, day FROM logs WHERE day > $1 ORDER BY ALL;
+
+query II
+EXECUTE recent(TIMESTAMPTZ '2026-12-01 00:00:00+00')
+----
+eu	2026-12-08 00:00:00+00
+us	2026-12-08 00:00:00+00
+
+# only the files of the days asked for are read
+query II
+EXPLAIN ANALYZE SELECT * FROM logs WHERE day > TIMESTAMPTZ '2026-12-01 00:00:00+00'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+# a template made of text placeholders, and a file name placeholder
+query III
+SELECT DISTINCT region, year, part
+FROM read_csv('{TEST_DIR}/pt/region={region}/y={year}/m=12/d=08/{part}.csv', path_template = true)
+WHERE year = '2026'
+ORDER BY ALL
+----
+eu	2026	data_0
+us	2026	data_0
+
+# the template survives serialization of the plan
+statement ok
+SET debug_verify_serializer = true;
+
+query II
+SELECT region, day FROM logs WHERE day > TIMESTAMPTZ '2026-12-01 00:00:00+00' GROUP BY ALL ORDER BY ALL
+----
+eu	2026-12-08 00:00:00+00
+us	2026-12-08 00:00:00+00
+
+statement ok
+SET debug_verify_serializer = false;
+
+# errors
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}/y={day:%Y/m=%m/d=%d}/*.csv', path_template = true, hive_partitioning = true)
+----
+path_template cannot be combined with hive_partitioning
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}{other}/*.csv', path_template = true)
+----
+placeholders must be separated by literal text
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region/*.csv', path_template = true)
+----
+unbalanced braces
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}/y={day:%Q}/*.csv', path_template = true)
+----
+unsupported format code
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}/y={region}/*.csv', path_template = true)
+----
+placeholder names must be unique
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pt/region={region}/', path_template = true)
+----
+path must end with a file name or pattern
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/pt/region={region}/*/*/*/*.csv', '{TEST_DIR}/pt/*.csv'], path_template = true)
+----
+path_template requires exactly one path
+
+# older versions read the database in storage compatibility tests, and lack path_template
+statement ok
+DROP VIEW logs;

@@ -31,6 +31,8 @@ blacklist = [
     "IdentifierConversionPolicy",
     "CreateDirectoryMode",
     "MatchKind",
+    "SlotKind",
+    "DirectoryMatch",
     "RemoveDirectoryMode",
     "CopyOutputOwnership",
     "CopyOutputPublicationState",
