@@ -141,6 +141,20 @@ struct ExpressionBinding {
 	bool expression_is_constant = false;
 };
 
+static void FindColumnRefs(Expression &expr, optional_ptr<Expression> &column_ref, bool &several_columns) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		if (!column_ref) {
+			column_ref = expr;
+		} else if (column_ref->Cast<BoundColumnRefExpression>().Binding() !=
+		           expr.Cast<BoundColumnRefExpression>().Binding()) {
+			several_columns = true;
+		}
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](Expression &child) { FindColumnRefs(child, column_ref, several_columns); });
+}
+
 static ExpressionBinding GetChildColumnBinding(Expression &expr) {
 	ExpressionBinding result;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
@@ -156,15 +170,15 @@ static ExpressionBinding GetChildColumnBinding(Expression &expr) {
 	if (expr.IsVolatile()) {
 		return result;
 	}
-	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-		if (result.FoundColumnRef()) {
-			return;
-		}
-		auto child_result = GetChildColumnBinding(*child);
-		if (child_result.FoundColumnRef()) {
-			result = child_result;
-		}
-	});
+	// The expression keeps a column's domain only when that column is its only input. With several input columns, the
+	// first one says nothing about the result: in CASE WHEN a THEN b END, it is the condition.
+	optional_ptr<Expression> column_ref;
+	bool several_columns = false;
+	FindColumnRefs(expr, column_ref, several_columns);
+	if (column_ref && !several_columns) {
+		result.expression = column_ref;
+		result.child_binding = column_ref->Cast<BoundColumnRefExpression>().Binding();
+	}
 	return result;
 }
 
