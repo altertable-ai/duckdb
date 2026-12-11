@@ -1,0 +1,36 @@
+# name: test/optimizer/statistics/multi_column_expression_distinct_count.test
+# description: An expression over several columns does not take the distinct count of the first one
+# group: [statistics]
+
+statement ok
+CREATE TABLE views AS SELECT 'https://example.com/' || (range % 1000) AS url, 'p' || (range % 5000) AS path FROM range(100000);
+
+# CSV columns have no statistics, so the join below falls back to the smallest distinct count of its two sides
+statement ok
+COPY (SELECT 'slug-p' || range AS slug FROM range(10000)) TO '__TEST_DIR__/slugs.csv';
+
+statement ok
+SET explain_output='optimized_only';
+
+# The IN list becomes a MARK join, whose mark column has 3 distinct values. The slug is computed from the category
+# and the path, so it must not keep the 3 distinct values of the mark, which would estimate the join at ~726M rows.
+query II
+EXPLAIN (FORMAT JSON)
+WITH classified AS (
+	SELECT IF(url IN ('a', 'b', 'c', 'd', 'e', 'f', 'g'), 'home', 'other') AS category, path FROM views
+), slugged AS (
+	SELECT IF(category = 'other', 'slug-' || path, NULL) AS slug FROM classified
+)
+SELECT * FROM slugged JOIN read_csv('__TEST_DIR__/slugs.csv') USING (slug);
+----
+logical_opt	<!REGEX>:.*"Estimated Cardinality":\s*"[0-9]{7,}".*
+
+query I
+WITH classified AS (
+	SELECT IF(url IN ('a', 'b', 'c', 'd', 'e', 'f', 'g'), 'home', 'other') AS category, path FROM views
+), slugged AS (
+	SELECT IF(category = 'other', 'slug-' || path, NULL) AS slug FROM classified
+)
+SELECT count(*) FROM slugged JOIN read_csv('__TEST_DIR__/slugs.csv') USING (slug);
+----
+100000
