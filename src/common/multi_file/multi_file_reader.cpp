@@ -6,10 +6,12 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/multi_file/path_template.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -125,6 +127,7 @@ void MultiFileReader::AddParameters(TableFunction &table_function, MultiFilePara
 			// "filename" is a boolean, or the name of the column to hold the file name
 			options.Add("filename", LogicalType::ANY)
 			    .Add("hive_partitioning", LogicalType::BOOLEAN)
+			    .Add("path_template", LogicalType::BOOLEAN)
 			    .Add("union_by_name", LogicalType::BOOLEAN)
 			    .Add("hive_types", LogicalType::ANY)
 			    .Add("hive_types_autocast", LogicalType::BOOLEAN)
@@ -526,6 +529,14 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		}
 		options.hive_partitioning = BooleanValue::Get(val);
 		options.auto_detect_hive_partitioning = false;
+	} else if (key == "path_template") {
+		if (val.IsNull()) {
+			throw InvalidInputException("Cannot use NULL as argument for %s", key);
+		}
+		// the template is read with the path, before the files are globbed - see MultiFileBindInterface
+		if (BooleanValue::Get(val) && options.path_template.empty()) {
+			throw InvalidInputException("path_template is not supported by this function");
+		}
 	} else if (key == "union_by_name") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -540,6 +551,11 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		options.SetColumnStatistics(key, val);
 	} else if (key == "maximum_sample_files") {
 		options.SetMaximumSampleFiles(key, val);
+	} else if (key == "maximum_files_for_stats") {
+		if (val.IsNull()) {
+			throw InvalidInputException("Cannot use NULL as argument for %s", key);
+		}
+		options.maximum_files_for_stats = val.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	} else if (key == "hive_types_autocast" || key == "hive_type_autocast") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -613,6 +629,11 @@ MultiFileDynamicPushdownInfo::MultiFileDynamicPushdownInfo(ClientContext &contex
 unique_ptr<MultiFileList> MultiFileReader::DynamicFilterPushdown(const MultiFileList &files,
                                                                  MultiFileDynamicPushdownInfo &pushdown_info) {
 	return files.DynamicFilterPushdown(pushdown_info);
+}
+
+unique_ptr<MultiFileList> MultiFileReader::SamplePushdown(ClientContext &, const MultiFileList &,
+                                                          const MultiFileOptions &, const SampleOptions &) {
+	return nullptr;
 }
 
 bool MultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
@@ -753,6 +774,44 @@ void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &file
 			bind_data.hive_partitioning_indexes.emplace_back(part.first, hive_partitioning_index);
 		}
 	}
+
+	// Add the columns of the path template's placeholders - resolved like hive partitioning columns
+	auto path_template = options.GetPathTemplate();
+	if (path_template) {
+		for (auto &column : path_template->GetColumns()) {
+			auto type = column.GetType();
+			Identifier name(column.name);
+			idx_t index;
+			if (has_bound_schema) {
+				index = bind_generated_column(name, type);
+			} else {
+				auto lookup = std::find_if(names.begin(), names.end(),
+				                           [&](const Identifier &col_name) { return col_name == name; });
+				if (lookup != names.end()) {
+					index = NumericCast<idx_t>(lookup - names.begin());
+					if (bind_data.filename_idx == index) {
+						throw BinderException("Option filename adds column \"%s\", but a path_template placeholder "
+						                      "with this name also exists. Try setting a different name: "
+						                      "filename='<filename column name>'",
+						                      options.filename_column);
+					}
+					if (!options.schema.empty() && index < bind_data.schema.size() &&
+					    !bind_data.schema[index].type.EqualsIncludingCollation(type)) {
+						throw BinderException("'schema' declares column \"%s\" as %s, but its path_template type is %s",
+						                      bind_data.schema[index].name.GetIdentifierName(),
+						                      bind_data.schema[index].type.ToString(), type.ToString());
+					}
+					// placeholder column also exists in file - override
+					return_types[index] = type;
+				} else {
+					index = names.size();
+					return_types.push_back(type);
+					names.push_back(name);
+				}
+			}
+			bind_data.hive_partitioning_indexes.emplace_back(column.name, index);
+		}
+	}
 }
 
 void MultiFileReader::GetVirtualColumns(ClientContext &context, MultiFileReaderBindData &bind_data,
@@ -785,6 +844,15 @@ static bool TryResolvePreOpenConstant(column_t column_id, const string &file_pat
 	                       [column_id](const HivePartitioningIndex &e) { return e.index == column_id; });
 	if (hp == hive.end()) {
 		return false;
+	}
+	auto path_template = file_options.GetPathTemplate();
+	if (path_template) {
+		auto column = path_template->FindColumn(hp->value);
+		if (!column.IsValid()) {
+			return false;
+		}
+		out_constant = path_template->GetValues(file_path)[column.GetIndex()];
+		return true;
 	}
 	if (!hive_partitions_parsed) {
 		hive_partitions = HivePartitioning::Parse(file_path);
@@ -1067,7 +1135,41 @@ MultiFileReaderBindData MultiFileReader::BindReader(ClientContext &context, vect
 	if (file_options.maximum_sample_files > 1) {
 		return BindSampledReader(context, return_types, names, files, result, options, file_options);
 	}
-	return BindFirstReader(context, return_types, names, files, result, options, file_options);
+	auto bind_data = BindFirstReader(context, return_types, names, files, result, options, file_options);
+	ReadFilesForStatistics(context, files, result, options, file_options);
+	return bind_data;
+}
+
+void MultiFileReader::ReadFilesForStatistics(ClientContext &context, MultiFileList &files, MultiFileBindData &result,
+                                             BaseFileReaderOptions &options, MultiFileOptions &file_options) {
+	auto max_files = file_options.maximum_files_for_stats;
+	if (max_files == 0 || !result.union_readers.empty()) {
+		return;
+	}
+	// a single file bound on its own already has its statistics from the initial reader
+	const idx_t min_files = result.initial_reader ? 2 : 1;
+	auto count = files.GetFileCount(max_files + 1);
+	if (count.type != FileExpansionType::ALL_FILES_EXPANDED || count.count < min_files || count.count > max_files) {
+		return;
+	}
+	// an open first file is reused: only the others are read. A file that cannot be read gives no statistics rather
+	// than failing the bind: the scan reports it
+	auto all_files = files.GetAllFiles();
+	if (result.initial_reader && result.initial_reader->GetFileName() != all_files[0].path) {
+		return;
+	}
+	vector<OpenFileInfo> unread_files(all_files.begin() + (result.initial_reader ? 1 : 0), all_files.end());
+	auto readers = UnionByName::ReadUnionData(context, unread_files, options, file_options, *this, *result.interface,
+	                                          true, TaskSchedulerType::ASYNC);
+	for (auto &reader : readers) {
+		if (!reader) {
+			return;
+		}
+	}
+	if (result.initial_reader) {
+		readers.insert(readers.begin(), result.initial_reader->GetUnionData(0));
+	}
+	std::move(readers.begin(), readers.end(), std::back_inserter(result.union_readers));
 }
 
 MultiFileReaderBindData MultiFileReader::BindFirstReader(ClientContext &context, vector<LogicalType> &return_types,
@@ -1629,7 +1731,23 @@ unique_ptr<BaseStatistics> MultiFileOptions::GetColumnStatistics(const Identifie
 }
 
 bool MultiFileOptions::AnySet() const {
-	return filename || hive_partitioning || union_by_name || !schema.empty() || !bound_schema.empty();
+	return filename || hive_partitioning || union_by_name || !schema.empty() || !bound_schema.empty() ||
+	       !path_template.empty();
+}
+
+void MultiFileOptions::SetPathTemplate(const string &path_template_p) {
+	parsed_path_template = PathTemplate::Parse(path_template_p);
+	path_template = path_template_p;
+}
+
+shared_ptr<const PathTemplate> MultiFileOptions::GetPathTemplate() const {
+	if (path_template.empty()) {
+		return nullptr;
+	}
+	if (!parsed_path_template) {
+		throw InternalException("MultiFileOptions: path_template is set but was not parsed");
+	}
+	return parsed_path_template;
 }
 
 Value MultiFileOptions::GetHivePartitionValue(const string &value, const string &key, ClientContext &context) const {
