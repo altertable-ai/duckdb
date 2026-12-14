@@ -61,6 +61,8 @@ public:
 	                              const vector<LogicalType> &query_types);
 
 	bool Rotate() const;
+	//! Rows a partition buffers before it is flushed
+	idx_t GetFlushThreshold(ClientContext &context) const;
 
 	void PrepareAndFlushBatch(ClientContext &context, GlobalSinkState &gstate_p, FileStateHandle &file_state,
 	                          const std::function<void(FileStateHandle &)> &create_file_state_fun,
@@ -138,6 +140,8 @@ public:
 	optional_idx batch_size_bytes;
 	optional_idx batches_per_file;
 	optional_idx file_size_bytes;
+	//! Overrides partitioned_write_flush_threshold when set
+	optional_idx flush_threshold;
 
 	//! Whether to write to a temp file before writing to the file at "file_path"
 	bool use_tmp_file;

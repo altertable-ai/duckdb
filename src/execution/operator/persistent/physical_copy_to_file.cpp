@@ -1560,6 +1560,8 @@ private:
 public:
 	const PhysicalCopyToFile &op;
 	ClientContext &context;
+	//! Rows a partition buffers before it is flushed
+	const idx_t flush_threshold;
 	CopyToFileGlobalState &copy_gstate;
 	PartitionWriteManager partition_writes;
 
@@ -3376,7 +3378,7 @@ idx_t PartitionedCopyHashGroup::StoreBatch(idx_t batch_state_idx, idx_t batch_id
                                            const idx_t row_count) {
 	const auto collection_schema = partitioned_copy.GetPartitionCollectionSchema();
 	optional_ptr<PartitionWriteInfo> write_info;
-	const auto flush_threshold = Settings::Get<PartitionedWriteFlushThresholdSetting>(partitioned_copy.context);
+	const auto flush_threshold = partitioned_copy.flush_threshold;
 	const auto has_delayed_partition = partitioned_copy.HasDelayedPartition(values);
 	PartitionedCopyBatchAction batch_action;
 	{
@@ -3420,7 +3422,7 @@ idx_t PartitionedCopyHashGroup::StoreBatch(idx_t batch_state_idx, idx_t batch_id
 }
 
 void PartitionedCopyHashGroup::PrepareBatchStates() {
-	const auto flush_threshold = Settings::Get<PartitionedWriteFlushThresholdSetting>(partitioned_copy.context);
+	const auto flush_threshold = partitioned_copy.flush_threshold;
 	for (auto &batch_state : batch_states) {
 		D_ASSERT(batch_state);
 		const auto has_delayed_partition = partitioned_copy.HasDelayedPartition(batch_state->Values());
@@ -3516,8 +3518,7 @@ void PartitionedCopyHashGroup::Flush(ExecutionContext &execution_context, Interr
 //===--------------------------------------------------------------------===//
 PartitionedCopyState::PartitionedCopyState(PartitionedCopy &partitioned_copy_p,
                                            unique_ptr<PartitionedCopyInputGlobalState> input_state_p)
-    : partitioned_copy(partitioned_copy_p),
-      next_flush_check(Settings::Get<PartitionedWriteFlushThresholdSetting>(partitioned_copy.context)),
+    : partitioned_copy(partitioned_copy_p), next_flush_check(partitioned_copy.flush_threshold),
       input_state(std::move(input_state_p)), total_blocks(0), next_group(0), locals(0), combined(0) {
 }
 
@@ -3528,7 +3529,7 @@ bool PartitionedCopyState::ShouldInitiateFlush(const idx_t &local_append_count) 
 	}
 
 	// CAS so only one thread increments "next_flush_check"
-	const auto flush_threshold = Settings::Get<PartitionedWriteFlushThresholdSetting>(partitioned_copy.context);
+	const auto flush_threshold = partitioned_copy.flush_threshold;
 	const auto desired = expected + flush_threshold;
 	const auto exchanged = next_flush_check.compare_exchange_strong(expected, desired, std::memory_order_relaxed,
 	                                                                std::memory_order_relaxed);
@@ -3697,8 +3698,8 @@ vector<vector<Value>> PartitionedCopyState::FinishTask(const PartitionedCopyTask
 //===--------------------------------------------------------------------===//
 PartitionedCopy::PartitionedCopy(const PhysicalCopyToFile &op_p, ClientContext &context_p,
                                  CopyToFileGlobalState &copy_gstate_p)
-    : op(op_p), context(context_p), copy_gstate(copy_gstate_p), partition_writes(op_p, context_p),
-      input(ConstructInput()), flushing(false), locals(0), finalized(false) {
+    : op(op_p), context(context_p), flush_threshold(op_p.GetFlushThreshold(context_p)), copy_gstate(copy_gstate_p),
+      partition_writes(op_p, context_p), input(ConstructInput()), flushing(false), locals(0), finalized(false) {
 	unordered_set<idx_t> part_col_set(op.partition_columns.begin(), op.partition_columns.end());
 	for (idx_t col_idx = 0; col_idx < op.expected_types.size(); col_idx++) {
 		raw_columns.push_back(col_idx);
@@ -4098,7 +4099,6 @@ bool PartitionedCopy::HasDelayedPartitions() const {
 
 optional<DelayedPartitionFlush>
 PartitionedCopy::BufferOrTakeReadyPartition(const vector<Value> &values, PartitionedCopyCollection data, bool force) {
-	const auto flush_threshold = Settings::Get<PartitionedWriteFlushThresholdSetting>(context);
 	return delayed_partition_buffers.BufferOrTakeReady(values, std::move(data), flush_threshold, force);
 }
 
@@ -4108,7 +4108,6 @@ optional<DelayedPartitionFlush> PartitionedCopy::TakeNextDelayedPartition() {
 
 optional<DelayedPartitionFlush> PartitionedCopy::CompleteDelayedPartition(const vector<Value> &values,
                                                                           const bool take_ready) {
-	const auto flush_threshold = Settings::Get<PartitionedWriteFlushThresholdSetting>(context);
 	return delayed_partition_buffers.Complete(values, flush_threshold, take_ready);
 }
 
@@ -4842,6 +4841,9 @@ PhysicalCopyToFile::~PhysicalCopyToFile() {
 InsertionOrderPreservingMap<string> PhysicalCopyToFile::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["FORMAT"] = StringUtil::Upper(function.name.GetIdentifierName());
+	if (flush_threshold.IsValid()) {
+		result["Flush Threshold"] = to_string(flush_threshold.GetIndex());
+	}
 	return result;
 }
 
@@ -4929,6 +4931,13 @@ void PhysicalCopyToFile::ReturnNoFileStatistics(DataChunk &chunk) {
 	for (idx_t col_idx = 2; col_idx < statistics_column_count; col_idx++) {
 		chunk.data[col_idx].Append(Value(chunk.data[col_idx].GetType()));
 	}
+}
+
+idx_t PhysicalCopyToFile::GetFlushThreshold(ClientContext &context) const {
+	if (flush_threshold.IsValid()) {
+		return flush_threshold.GetIndex();
+	}
+	return Settings::Get<PartitionedWriteFlushThresholdSetting>(context);
 }
 
 bool PhysicalCopyToFile::Rotate() const {
