@@ -366,8 +366,8 @@ private:
 	unordered_map<TemporaryBufferSize, BlockIndexManager, EnumClassHash> index_managers;
 	//! The size in bytes of the temporary files that are currently alive
 	atomic<idx_t> &size_on_disk;
-	//! The max amount of disk space that can be used
-	idx_t max_swap_space;
+	//! The max amount of disk space that can be used: queries read it as they spill, while the setting may change it
+	atomic<idx_t> max_swap_space;
 	//! How many compression adaptivities we have so that threads don't all share the same one
 	static constexpr idx_t COMPRESSION_ADAPTIVITIES = 64;
 	//! Class that oversees when/how much to compress
