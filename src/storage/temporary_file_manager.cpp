@@ -605,7 +605,7 @@ idx_t TemporaryFileManager::GetTotalUsedSpaceInBytes() const {
 }
 
 optional_idx TemporaryFileManager::GetMaxSwapSpace() const {
-	return max_swap_space;
+	return max_swap_space.load();
 }
 
 static idx_t GetDefaultMax(const string &path) {
@@ -647,9 +647,10 @@ To get usage information of the temp_directory, use 'CALL duckdb_temporary_files
 void TemporaryFileManager::IncreaseSizeOnDisk(idx_t bytes) {
 	auto current_size_on_disk = size_on_disk.load();
 	do {
-		if (current_size_on_disk + bytes > max_swap_space) {
+		auto max_swap = max_swap_space.load();
+		if (current_size_on_disk + bytes > max_swap) {
 			auto used = StringUtil::BytesToHumanReadableString(current_size_on_disk);
-			auto max = StringUtil::BytesToHumanReadableString(max_swap_space);
+			auto max = StringUtil::BytesToHumanReadableString(max_swap);
 			auto data_size = StringUtil::BytesToHumanReadableString(bytes);
 			throw OutOfMemoryException(R"(failed to offload data block of size %s (%s/%s used).
 This limit was set by the 'max_temp_directory_size' setting.
