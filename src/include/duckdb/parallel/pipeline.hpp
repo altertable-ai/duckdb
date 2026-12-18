@@ -300,7 +300,7 @@ private:
 
 	bool TryGetMaxThreads(idx_t &max_threads);
 	//! The memory one thread needs to run this pipeline
-	idx_t ThreadMemory() const;
+	idx_t ThreadMemory();
 	//! Reserve the working memory of up to max_threads threads, and return how many threads it covers
 	idx_t ReserveThreadMemory(idx_t max_threads);
 	bool ScheduleParallel(shared_ptr<Event> &event);

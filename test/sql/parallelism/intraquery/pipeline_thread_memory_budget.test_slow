@@ -1,8 +1,13 @@
-# name: test/sql/parallelism/intraquery/pipeline_thread_memory_budget.test
+# name: test/sql/parallelism/intraquery/pipeline_thread_memory_budget.test_slow
 # description: A pipeline runs on fewer threads when the memory left can't hold the working memory of all of them
 # group: [intraquery]
 
 require json
+
+require parquet
+
+# the per-thread estimate counts a block per column
+require block_size 262144
 
 statement ok
 SET threads = 8;
@@ -37,9 +42,6 @@ SET memory_limit = '200MB';
 statement ok
 CREATE TABLE joined AS SELECT probe.*, build.payload FROM probe JOIN build USING (id);
 
-statement ok
-PRAGMA disable_profiling;
-
 query II
 SELECT system.memory_limited_pipelines > 0, system.memory_limited_threads BETWEEN 1 AND 7
 FROM '{TEST_DIR}/thread_memory_budget.json';
@@ -51,23 +53,53 @@ SELECT count(*), sum(length(payload)) FROM joined;
 ----
 200000	120000000
 
-# with enough memory, every thread runs
 statement ok
 DROP TABLE joined;
 
+# a Parquet writer buffers a row group per thread: eight 64 MB row groups don't fit in 400 MB
+statement ok
+SET memory_limit = '400MB';
+
+statement ok
+COPY (SELECT * FROM probe) TO '{TEST_DIR}/thread_memory_budget.parquet' (ROW_GROUP_SIZE 10000000, ROW_GROUP_SIZE_BYTES '64MB');
+
+query II
+SELECT system.memory_limited_pipelines > 0, system.memory_limited_threads BETWEEN 1 AND 7
+FROM '{TEST_DIR}/thread_memory_budget.json';
+----
+true	true
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/thread_memory_budget.parquet';
+----
+2000000
+
+# with enough memory, every thread runs
 statement ok
 SET memory_limit = '4GB';
 
 statement ok
-PRAGMA enable_profiling = 'json';
-
-statement ok
 CREATE TABLE joined AS SELECT probe.*, build.payload FROM probe JOIN build USING (id);
-
-statement ok
-PRAGMA disable_profiling;
 
 query II
 SELECT system.memory_limited_pipelines, system.memory_limited_threads FROM '{TEST_DIR}/thread_memory_budget.json';
 ----
 0	0
+
+# forcing operators to spill doesn't take threads away
+statement ok
+DROP TABLE joined;
+
+statement ok
+SET debug_force_external = true;
+
+statement ok
+CREATE TABLE joined AS SELECT probe.*, build.payload FROM probe JOIN build USING (id);
+
+query II
+SELECT system.memory_limited_pipelines, system.memory_limited_threads FROM '{TEST_DIR}/thread_memory_budget.json';
+----
+0	0
+
+statement ok
+PRAGMA disable_profiling;

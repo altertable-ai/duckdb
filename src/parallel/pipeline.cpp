@@ -194,17 +194,30 @@ static idx_t ChunkMemory(const vector<LogicalType> &types) {
 	return row_width * STANDARD_VECTOR_SIZE;
 }
 
-idx_t Pipeline::ThreadMemory() const {
+idx_t Pipeline::ThreadMemory() {
 	// A thread holds a chunk of the source's and of every operator's output. The source and the sink also keep a block
-	// pinned per column, for the column they scan and the one they append to.
-	const auto block_size = BufferManager::GetBufferManager(executor.context).GetBlockAllocSize();
-	idx_t result = ChunkMemory(source->GetTypes()) + source->GetTypes().size() * block_size;
+	// pinned per column, for the column they scan and the one they append to. Operators that hold more, such as a
+	// writer buffering a row group, report it.
+	auto &context = executor.context;
+	const auto block_size = BufferManager::GetBufferManager(context).GetBlockAllocSize();
+	idx_t result = 0;
+	auto add = [&](idx_t bytes) {
+		result = bytes <= NumericLimits<idx_t>::Maximum() - result ? result + bytes : NumericLimits<idx_t>::Maximum();
+	};
+	add(ChunkMemory(source->GetTypes()) + source->GetTypes().size() * block_size);
+	auto source_state = GetSourceState();
+	if (source_state) {
+		add(source->SourceThreadMemory(context, *source_state));
+	}
 	auto sink_input_columns = source->GetTypes().size();
 	for (auto &op : operators) {
-		result += ChunkMemory(op.get().GetTypes());
+		add(ChunkMemory(op.get().GetTypes()));
+		add(op.get().OperatorThreadMemory(context));
 		sink_input_columns = op.get().GetTypes().size();
 	}
-	return result + sink_input_columns * block_size;
+	add(sink_input_columns * block_size);
+	add(sink->SinkThreadMemory(context));
+	return result;
 }
 
 idx_t Pipeline::ReserveThreadMemory(const idx_t max_threads) {
@@ -213,13 +226,17 @@ idx_t Pipeline::ReserveThreadMemory(const idx_t max_threads) {
 	thread_memory_state = TemporaryMemoryManager::Get(context).Register(context);
 	// one thread always runs, even when the memory is already over-committed
 	thread_memory_state->SetMinimumReservation(thread_memory);
-	thread_memory_state->SetRemainingSizeAndUpdateReservation(context, max_threads * thread_memory);
+	// more than the memory limit can't be reserved anyway
+	const auto memory_limit = BufferManager::GetBufferManager(context).GetMaxMemory();
+	const auto all_threads_memory =
+	    thread_memory <= memory_limit / max_threads ? max_threads * thread_memory : memory_limit;
+	thread_memory_state->SetRemainingSizeAndReserveFreeMemory(context, MaxValue<idx_t>(all_threads_memory, 1));
 	const auto threads =
 	    MinValue(max_threads, MaxValue<idx_t>(thread_memory_state->GetReservation() / thread_memory, 1));
 	if (threads == max_threads) {
 		return threads;
 	}
-	thread_memory_state->SetRemainingSizeAndUpdateReservation(context, threads * thread_memory);
+	thread_memory_state->SetRemainingSizeAndReserveFreeMemory(context, MinValue(threads * thread_memory, memory_limit));
 	QueryProfiler::Get(context).TrackMemoryLimitedPipeline(threads);
 	DUCKDB_LOG(context, PhysicalOperatorLogType, *sink, "Pipeline", "LimitThreads",
 	           {{"threads", to_string(threads)},
