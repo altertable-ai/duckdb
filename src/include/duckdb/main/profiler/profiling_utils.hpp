@@ -35,6 +35,10 @@ public:
 	idx_t system_peak_streaming_buffer_size;
 	idx_t system_peak_temp_dir_size;
 	double blocked_thread_time;
+	//! Pipelines that ran on fewer threads because the memory left could not hold the working memory of more threads
+	idx_t memory_limited_pipelines DUCKDB_GUARDED_BY(string_metrics_lock);
+	//! The fewest threads one of those pipelines ran on
+	idx_t memory_limited_threads DUCKDB_GUARDED_BY(string_metrics_lock);
 
 	std::string query_sql;
 
@@ -95,6 +99,12 @@ public:
 
 	void UpdateTotalMemoryAllocated(idx_t n) {
 		total_memory_allocated += n;
+	}
+
+	void AddMemoryLimitedPipeline(idx_t threads) {
+		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
+		memory_limited_threads = memory_limited_pipelines == 0 ? threads : MinValue(memory_limited_threads, threads);
+		memory_limited_pipelines++;
 	}
 
 	double GetStringMetricInSeconds(const string &key) const {
@@ -182,6 +192,8 @@ public:
 			string_timings.clear();
 			string_counters.clear();
 			string_values.clear();
+			memory_limited_pipelines = 0;
+			memory_limited_threads = 0;
 		}
 
 		query_sql = "";

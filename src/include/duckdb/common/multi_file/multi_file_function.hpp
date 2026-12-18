@@ -70,6 +70,11 @@ struct MultiFileReaderInterface {
 	virtual bool SupportsReadAhead(const MultiFileBindData &bind_data) const {
 		return false;
 	}
+	//! The memory each thread reading a file holds, besides a chunk of its output, e.g. the row group it reads
+	virtual idx_t ThreadMemory(ClientContext &context, const MultiFileBindData &bind_data,
+	                           MultiFileGlobalState &global_state) {
+		return 0;
+	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
 	                                                const MultiFileBindData &bind_data_p) = 0;
@@ -107,6 +112,7 @@ public:
 	                    MultiFileScan, MultiFileBind, MultiFileInitGlobal, MultiFileInitLocal) {
 		cardinality = MultiFileCardinality;
 		table_scan_progress = MultiFileProgress;
+		thread_memory = MultiFileThreadMemory;
 		get_partition_data = MultiFileGetPartitionData;
 		get_bind_info = MultiFileGetBindInfo;
 		projection_pushdown = true;
@@ -1320,6 +1326,13 @@ public:
 		}
 		auto storage_index = StorageIndex::FromColumnIndex(column_index);
 		return result->PushdownExtract(storage_index.GetChildIndexes()[0]);
+	}
+
+	static idx_t MultiFileThreadMemory(ClientContext &context, const FunctionData *bind_data_p,
+	                                   GlobalTableFunctionState *global_state_p) {
+		auto &bind_data = bind_data_p->Cast<MultiFileBindData>();
+		auto &global_state = global_state_p->Cast<MultiFileGlobalState>();
+		return bind_data.interface->ThreadMemory(context, bind_data, global_state);
 	}
 
 	static double MultiFileProgress(ClientContext &context, const FunctionData *bind_data_p,

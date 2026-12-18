@@ -87,6 +87,20 @@ struct MetricSystemBlockedThreadTime {
 	static constexpr const char *Unit = "seconds";
 	static constexpr const char *TypeStr = "double";
 };
+struct MetricSystemMemoryLimitedPipelines {
+	using METRIC_TYPE = uint64_t;
+	static constexpr const char *Name = "system.memory_limited_pipelines";
+	static constexpr const char *Description = "Pipelines that ran on fewer threads than they could use, because the memory left could not hold the working memory of more threads";
+	static constexpr const char *Unit = "pipelines";
+	static constexpr const char *TypeStr = "uint64";
+};
+struct MetricSystemMemoryLimitedThreads {
+	using METRIC_TYPE = uint64_t;
+	static constexpr const char *Name = "system.memory_limited_threads";
+	static constexpr const char *Description = "Fewest threads a memory-limited pipeline ran on, 0 when no pipeline was memory-limited";
+	static constexpr const char *Unit = "threads";
+	static constexpr const char *TypeStr = "uint64";
+};
 struct MetricSystemPeakBufferMemory {
 	using METRIC_TYPE = uint64_t;
 	static constexpr const char *Name = "system.peak_buffer_memory";

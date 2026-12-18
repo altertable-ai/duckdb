@@ -2228,6 +2228,22 @@ public:
 	}
 };
 
+idx_t PhysicalHashJoin::OperatorThreadMemory(ClientContext &context) const {
+	// The strings and nested values of the build side ride along in every chunk the probe outputs, and the operators
+	// and the sink downstream copy them: count what they add per row on top of the fixed-size part of the row
+	if (!sink_state) {
+		return 0;
+	}
+	auto &ht = *sink_state->Cast<HashJoinGlobalSinkState>().hash_table;
+	const auto count = ht.Count();
+	if (count == 0 || !ht.IsLayoutFinalized()) {
+		return 0;
+	}
+	const auto row_size = ht.SizeInBytes() / count;
+	const auto row_width = ht.layout_ptr->GetRowWidth();
+	return row_size > row_width ? (row_size - row_width) * STANDARD_VECTOR_SIZE : 0;
+}
+
 unique_ptr<OperatorState> PhysicalHashJoin::GetOperatorState(ExecutionContext &context) const {
 	auto &allocator = BufferAllocator::Get(context.client);
 	auto &sink = sink_state->Cast<HashJoinGlobalSinkState>();

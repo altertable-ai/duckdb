@@ -24,6 +24,8 @@ bool PipelineEvent::AutoFinishWithoutTasks() const {
 }
 
 void PipelineEvent::FinishEvent() {
+	// the pipeline's threads are done, so finalizing the sink can use their working memory
+	pipeline->ReleaseThreadMemory();
 }
 
 } // namespace duckdb

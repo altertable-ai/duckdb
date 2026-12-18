@@ -81,6 +81,7 @@ public:
 	bool ParallelOperator() const override {
 		return true;
 	}
+	idx_t OperatorThreadMemory(ClientContext &context) const override;
 	PipelineExternalInputSupport GetExternalInputSupport() const override {
 		return PipelineExternalInputSupport::SUPPORTED;
 	}

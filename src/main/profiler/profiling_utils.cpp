@@ -20,6 +20,8 @@ void QueryMetrics::FinalizeMetrics(GatheredMetrics &info) {
 		for (const auto &[key, count] : string_counters) {
 			info.SetMetric(key, count);
 		}
+		info.SetMetric<MetricSystemMemoryLimitedPipelines>(memory_limited_pipelines);
+		info.SetMetric<MetricSystemMemoryLimitedThreads>(memory_limited_threads);
 	}
 	for (auto &entry : GetLiveMetrics()) {
 		info.SetMetric(entry.first, std::move(entry.second));

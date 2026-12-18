@@ -32,6 +32,13 @@ void TemporaryMemoryState::SetRemainingSizeAndUpdateReservation(ClientContext &c
 	temporary_memory_manager.UpdateState(context, *this);
 }
 
+void TemporaryMemoryState::SetRemainingSizeAndReserveFreeMemory(ClientContext &context, idx_t new_remaining_size) {
+	D_ASSERT(new_remaining_size != 0); // Use SetZero instead
+	const annotated_lock_guard<annotated_mutex> guard(temporary_memory_manager.lock);
+	temporary_memory_manager.SetRemainingSize(*this, new_remaining_size);
+	temporary_memory_manager.ReserveFreeMemory(context, *this);
+}
+
 void TemporaryMemoryState::SetZero() {
 	const annotated_lock_guard<annotated_mutex> guard(temporary_memory_manager.lock);
 	temporary_memory_manager.SetRemainingSize(*this, 0);
@@ -155,6 +162,26 @@ void TemporaryMemoryManager::UpdateState(ClientContext &context, TemporaryMemory
 		SetReservation(temporary_memory_state, new_reservation);
 	}
 
+	Verify();
+}
+
+void TemporaryMemoryManager::ReserveFreeMemory(ClientContext &context, TemporaryMemoryState &temporary_memory_state) {
+	UpdateConfiguration(context);
+
+	const auto remaining = temporary_memory_state.GetRemainingSize();
+	if (!has_temporary_directory) {
+		// The other states can't offload either, so their reservations don't bound memory usage
+		SetReservation(temporary_memory_state, remaining);
+		Verify();
+		return;
+	}
+	const auto reserved_by_others = reservation - temporary_memory_state.GetReservation();
+	const auto free_memory = reserved_by_others < memory_limit ? memory_limit - reserved_by_others : 0;
+	auto new_reservation = MinValue(remaining, query_max_memory);
+	new_reservation = MinValue(new_reservation,
+	                           LossyNumericCast<idx_t>(MAXIMUM_FREE_MEMORY_RATIO * static_cast<double>(free_memory)));
+	new_reservation = MaxValue(new_reservation, MinValue(temporary_memory_state.GetMinimumReservation(), remaining));
+	SetReservation(temporary_memory_state, new_reservation);
 	Verify();
 }
 

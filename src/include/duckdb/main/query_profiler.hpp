@@ -123,6 +123,9 @@ public:
 	void ResetBytesScanned();
 	//! Track memory allocated (thread-safe; always tracked).
 	DUCKDB_API void TrackTotalMemoryAllocated(idx_t amount);
+	//! Count a pipeline that runs on fewer threads, because the memory left can only hold the working memory of
+	//! that many
+	void TrackMemoryLimitedPipeline(idx_t threads);
 	// The metrics an extension reports for the running query, declared with ExtensionLoader::RegisterMetric. These
 	// calls are thread-safe and take a lock while profiling is enabled, so add up per-row figures locally first. Make
 	// them on threads the query waits for: an update that arrives after the query ends may be lost, or counted for the
@@ -248,6 +251,8 @@ private:
 	QueryMetrics query_metrics;
 
 	unique_ptr<QueryProfileResult> result_tree;
+	//! Whether result_tree was built after the query-level metrics were finalized
+	bool result_tree_finalized = false;
 
 	//! A map of a Physical Operator pointer to a tree node
 	TreeMap tree_map;

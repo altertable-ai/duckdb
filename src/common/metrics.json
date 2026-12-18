@@ -51,6 +51,16 @@
 			"description": "Time spent waiting for a thread to become available",
 			"unit": "seconds"
 		},
+		"memory_limited_pipelines": {
+			"metric_type": "uint64",
+			"description": "Pipelines that ran on fewer threads than they could use, because the memory left could not hold the working memory of more threads",
+			"unit": "pipelines"
+		},
+		"memory_limited_threads": {
+			"metric_type": "uint64",
+			"description": "Fewest threads a memory-limited pipeline ran on, 0 when no pipeline was memory-limited",
+			"unit": "threads"
+		},
 		"peak_buffer_memory": {
 			"metric_type": "uint64",
 			"description": "Peak memory usage of the buffer manager",

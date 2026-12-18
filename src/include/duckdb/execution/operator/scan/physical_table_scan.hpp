@@ -87,6 +87,7 @@ public:
 	bool SupportsPartitioning(const OperatorPartitionInfo &partition_info) const override;
 
 	ProgressData GetProgress(ClientContext &context, GlobalSourceState &gstate) const override;
+	idx_t SourceThreadMemory(ClientContext &context, GlobalSourceState &gstate) const override;
 
 	void GetMetrics(ClientContext &context, GlobalSourceState &gstate_p, LocalSourceState &lstate,
 	                OperatorMetrics &operator_metrics) const;

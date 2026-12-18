@@ -117,6 +117,11 @@ public:
 	virtual bool ParallelOperator() const {
 		return false;
 	}
+	//! The memory each thread running this operator in a pipeline holds, besides a chunk of its output. Used to budget
+	//! the threads of the pipeline
+	virtual idx_t OperatorThreadMemory(ClientContext &context) const {
+		return 0;
+	}
 
 	virtual PipelineExternalInputSupport GetExternalInputSupport() const {
 		return PipelineExternalInputSupport::UNSUPPORTED;
@@ -167,6 +172,11 @@ public:
 
 	virtual bool ParallelSource() const {
 		return false;
+	}
+	//! The memory each thread reading from this source holds, besides a chunk of its output. Used to budget the
+	//! threads of the pipeline
+	virtual idx_t SourceThreadMemory(ClientContext &context, GlobalSourceState &gstate) const {
+		return 0;
 	}
 
 	//! Whether this source creates partitioned work that is not bounded by its input chunks
@@ -239,6 +249,11 @@ public:
 
 	virtual bool ParallelSink() const {
 		return false;
+	}
+	//! The memory each thread sinking into this operator holds, besides a chunk of its input. Used to budget the
+	//! threads of the pipeline
+	virtual idx_t SinkThreadMemory(ClientContext &context) const {
+		return 0;
 	}
 
 	virtual OperatorPartitionInfo RequiredPartitionInfo() const {
