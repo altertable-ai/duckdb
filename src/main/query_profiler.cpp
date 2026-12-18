@@ -327,6 +327,10 @@ void QueryProfiler::TrackTotalMemoryAllocated(const idx_t amount) {
 	query_metrics.UpdateTotalMemoryAllocated(amount);
 }
 
+void QueryProfiler::TrackMemoryLimitedPipeline(const idx_t threads) {
+	query_metrics.AddMemoryLimitedPipeline(threads);
+}
+
 void QueryProfiler::AddToMetricCounter(const string &key, const idx_t amount) {
 	if (IsEnabled() && running) {
 		query_metrics.UpdateMetricCounter(key, amount);
@@ -1088,6 +1092,7 @@ QueryProfileResult &QueryProfiler::GetResult() {
 	lock_guard<std::mutex> guard(lock);
 	if (!result_tree) {
 		result_tree = ToResultTree();
+		result_tree_finalized = metrics_finalized;
 	}
 	return *result_tree;
 }
@@ -1108,8 +1113,14 @@ unique_ptr<QueryProfileResult> QueryProfiler::CopyResult() {
 	if (!IsEnabled() || !root) {
 		return nullptr;
 	}
+	if (result_tree && metrics_finalized && !result_tree_finalized) {
+		// the cached result was built while the query ran, without the query-level metrics. It is not replaced, as
+		// GetResult handed out references to it
+		return ToResultTree();
+	}
 	if (!result_tree) {
 		result_tree = ToResultTree();
+		result_tree_finalized = metrics_finalized;
 	}
 	return result_tree->Copy();
 }

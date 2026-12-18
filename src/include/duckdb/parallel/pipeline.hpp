@@ -13,6 +13,7 @@
 #include "duckdb/common/set.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/parallel/executor_task.hpp"
 // Complete type required: the unique_ptr<PipelineSchedule> in ResolveExternalInputs' signature instantiates the
@@ -166,6 +167,8 @@ public:
 	//! Compute the maximum number of threads for parallel execution of this pipeline
 	//! Returns 1 if the pipeline cannot be parallelized
 	idx_t GetMaxThreads();
+	//! Give back the memory reserved for the working memory of this pipeline's threads, once they are done
+	void ReleaseThreadMemory();
 
 	string ToString() const;
 	void Print() const;
@@ -236,6 +239,9 @@ private:
 	//! The sink (i.e. destination) for data; this is e.g. a hash table to-be-built
 	optional_ptr<PhysicalOperator> sink;
 
+	//! The memory reserved for the working memory of the threads running this pipeline
+	unique_ptr<TemporaryMemoryState> thread_memory_state;
+
 	//! The global source state
 	shared_ptr<GlobalSourceState> source_state DUCKDB_GUARDED_BY(source_state_lock);
 	//! Lock for resetting or inspecting the global source state pointer
@@ -293,6 +299,10 @@ private:
 	void PreventBlocking();
 
 	bool TryGetMaxThreads(idx_t &max_threads);
+	//! The memory one thread needs to run this pipeline
+	idx_t ThreadMemory() const;
+	//! Reserve the working memory of up to max_threads threads, and return how many threads it covers
+	idx_t ReserveThreadMemory(idx_t max_threads);
 	bool ScheduleParallel(shared_ptr<Event> &event);
 	void ScheduleExternalInputEvent(shared_ptr<Event> event);
 };

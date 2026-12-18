@@ -13,6 +13,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline_event.hpp"
 #include "duckdb/parallel/pipeline_executor.hpp"
@@ -166,11 +167,79 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 	return true;
 }
 
+//! The bytes a vector of this type holds per row, leaving out the string data it points to
+static idx_t VectorRowWidth(const LogicalType &type) {
+	switch (type.InternalType()) {
+	case PhysicalType::STRUCT: {
+		idx_t width = 0;
+		for (auto &child : StructType::GetChildTypes(type)) {
+			width += VectorRowWidth(child.second);
+		}
+		return width;
+	}
+	case PhysicalType::LIST:
+		return sizeof(list_entry_t) + VectorRowWidth(ListType::GetChildType(type));
+	case PhysicalType::ARRAY:
+		return ArrayType::GetSize(type) * VectorRowWidth(ArrayType::GetChildType(type));
+	default:
+		return GetTypeIdSize(type.InternalType());
+	}
+}
+
+static idx_t ChunkMemory(const vector<LogicalType> &types) {
+	idx_t row_width = 0;
+	for (auto &type : types) {
+		row_width += VectorRowWidth(type);
+	}
+	return row_width * STANDARD_VECTOR_SIZE;
+}
+
+idx_t Pipeline::ThreadMemory() const {
+	// A thread holds a chunk of the source's and of every operator's output. The source and the sink also keep a block
+	// pinned per column, for the column they scan and the one they append to.
+	const auto block_size = BufferManager::GetBufferManager(executor.context).GetBlockAllocSize();
+	idx_t result = ChunkMemory(source->GetTypes()) + source->GetTypes().size() * block_size;
+	auto sink_input_columns = source->GetTypes().size();
+	for (auto &op : operators) {
+		result += ChunkMemory(op.get().GetTypes());
+		sink_input_columns = op.get().GetTypes().size();
+	}
+	return result + sink_input_columns * block_size;
+}
+
+idx_t Pipeline::ReserveThreadMemory(const idx_t max_threads) {
+	auto &context = executor.context;
+	const auto thread_memory = MaxValue<idx_t>(ThreadMemory(), 1);
+	thread_memory_state = TemporaryMemoryManager::Get(context).Register(context);
+	// one thread always runs, even when the memory is already over-committed
+	thread_memory_state->SetMinimumReservation(thread_memory);
+	thread_memory_state->SetRemainingSizeAndUpdateReservation(context, max_threads * thread_memory);
+	const auto threads =
+	    MinValue(max_threads, MaxValue<idx_t>(thread_memory_state->GetReservation() / thread_memory, 1));
+	if (threads == max_threads) {
+		return threads;
+	}
+	thread_memory_state->SetRemainingSizeAndUpdateReservation(context, threads * thread_memory);
+	QueryProfiler::Get(context).TrackMemoryLimitedPipeline(threads);
+	DUCKDB_LOG(context, PhysicalOperatorLogType, *sink, "Pipeline", "LimitThreads",
+	           {{"threads", to_string(threads)},
+	            {"max_threads", to_string(max_threads)},
+	            {"thread_memory", to_string(thread_memory)}});
+	return threads;
+}
+
+void Pipeline::ReleaseThreadMemory() {
+	thread_memory_state.reset();
+}
+
 bool Pipeline::ScheduleParallel(shared_ptr<Event> &event) {
 	idx_t max_threads;
 
 	if (!TryGetMaxThreads(max_threads)) {
 		return false;
+	}
+	if (max_threads > 1) {
+		max_threads = ReserveThreadMemory(max_threads);
 	}
 
 	// Handle partition requirements specific to scheduling

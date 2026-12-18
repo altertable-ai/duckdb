@@ -1,0 +1,73 @@
+# name: test/sql/parallelism/intraquery/pipeline_thread_memory_budget.test
+# description: A pipeline runs on fewer threads when the memory left can't hold the working memory of all of them
+# group: [intraquery]
+
+require json
+
+statement ok
+SET threads = 8;
+
+statement ok
+SET preserve_insertion_order = false;
+
+# a 600-byte string per row: the build side takes ~130 MB once in its hash table
+statement ok
+CREATE TABLE build AS SELECT range AS id, repeat('x', 600) AS payload FROM range(200000);
+
+statement ok
+CREATE TABLE probe AS
+SELECT range AS id, range + 1 AS c1, range + 2 AS c2, range + 3 AS c3, range + 4 AS c4, range + 5 AS c5,
+       range + 6 AS c6, range + 7 AS c7, range + 8 AS c8, range + 9 AS c9, range + 10 AS c10, range + 11 AS c11,
+       range + 12 AS c12, range + 13 AS c13, range + 14 AS c14, range + 15 AS c15
+FROM range(2000000);
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+SET tracked_metrics = ['system.memory_limited_pipelines', 'system.memory_limited_threads'];
+
+statement ok
+PRAGMA profiling_output = '{TEST_DIR}/thread_memory_budget.json';
+
+# the hash table leaves too little memory for eight threads to probe it
+statement ok
+SET memory_limit = '200MB';
+
+statement ok
+CREATE TABLE joined AS SELECT probe.*, build.payload FROM probe JOIN build USING (id);
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT system.memory_limited_pipelines > 0, system.memory_limited_threads BETWEEN 1 AND 7
+FROM '{TEST_DIR}/thread_memory_budget.json';
+----
+true	true
+
+query II
+SELECT count(*), sum(length(payload)) FROM joined;
+----
+200000	120000000
+
+# with enough memory, every thread runs
+statement ok
+DROP TABLE joined;
+
+statement ok
+SET memory_limit = '4GB';
+
+statement ok
+PRAGMA enable_profiling = 'json';
+
+statement ok
+CREATE TABLE joined AS SELECT probe.*, build.payload FROM probe JOIN build USING (id);
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT system.memory_limited_pipelines, system.memory_limited_threads FROM '{TEST_DIR}/thread_memory_budget.json';
+----
+0	0
