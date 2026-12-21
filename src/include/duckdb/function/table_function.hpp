@@ -385,7 +385,7 @@ typedef double (*table_function_progress_t)(ClientContext &context, const Functi
                                             const GlobalTableFunctionState *global_state);
 //! The memory each thread scanning with the function holds, besides a chunk of its output
 typedef idx_t (*table_function_thread_memory_t)(ClientContext &context, const FunctionData *bind_data,
-                                                 GlobalTableFunctionState *global_state);
+                                                GlobalTableFunctionState *global_state);
 typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies, const FunctionData *bind_data);
 typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
                                                                    const FunctionData *bind_data);
