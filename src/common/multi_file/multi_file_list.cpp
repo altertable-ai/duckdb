@@ -2,12 +2,14 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/multi_file/path_template.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 #include <algorithm>
 #include "duckdb/main/client_context.hpp"
@@ -20,6 +22,62 @@ MultiFilePushdownInfo::MultiFilePushdownInfo(TableIndex table_index, const vecto
 	for (auto &col_id : column_indexes) {
 		column_ids.push_back(col_id.GetPrimaryIndex());
 	}
+}
+
+//! The columns whose values are read from a file's path, by name. Hive partition columns are left out: their names are
+//! only known from the paths themselves.
+static identifier_set_t GetPathColumns(const MultiFileOptions &options) {
+	identifier_set_t result;
+	if (options.filename) {
+		result.insert(Identifier(options.filename_column));
+	}
+	auto path_template = options.GetPathTemplate();
+	if (path_template) {
+		for (auto &column : path_template->GetColumns()) {
+			result.insert(Identifier(column.name));
+		}
+	}
+	return result;
+}
+
+//! Whether pushing down filters on "filter_columns" can prune files by their path. A filter that reads no path column
+//! keeps every file, so the files don't need to be listed for it - listing them all expands a lazy glob in full while
+//! the query is planned, before a LIMIT can stop the scan early.
+static bool FiltersMayPruneFiles(const MultiFileOptions &options, const vector<Identifier> &filter_columns) {
+	if (filter_columns.empty()) {
+		return false;
+	}
+	if (options.hive_partitioning) {
+		return true;
+	}
+	auto path_columns = GetPathColumns(options);
+	for (auto &column : filter_columns) {
+		if (path_columns.find(column) != path_columns.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The names of the scanned columns that "filters" read
+static vector<Identifier> GetFilterColumns(const MultiFilePushdownInfo &info,
+                                           const vector<unique_ptr<Expression>> &filters) {
+	vector<Identifier> result;
+	for (auto &filter : filters) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    *filter, [&](const BoundColumnRefExpression &ref) {
+			    auto binding = ref.Binding();
+			    if (ref.Depth() != 0 || binding.table_index != info.table_index) {
+				    return;
+			    }
+			    auto index = binding.column_index.GetIndex();
+			    if (index >= info.column_ids.size() || IsVirtualColumn(info.column_ids[index])) {
+				    return;
+			    }
+			    result.push_back(info.column_names[info.column_ids[index]]);
+		    });
+	}
+	return result;
 }
 
 // Helper method to do Filter Pushdown into a MultiFileList
@@ -35,6 +93,7 @@ bool PushdownInternal(ClientContext &context, const MultiFileOptions &options, M
 	filter_info.hive_enabled = options.hive_partitioning;
 	filter_info.filename_enabled = options.filename;
 	filter_info.filename_column = Identifier(options.filename_column);
+	filter_info.path_template = options.GetPathTemplate();
 
 	auto start_files = expanded_files.size();
 	HivePartitioning::ApplyFiltersToFileList(context, expanded_files, filters, filter_info, info);
@@ -190,7 +249,10 @@ bool MultiFileList::Scan(MultiFileListScanData &iterator, OpenFileInfo &result_f
 unique_ptr<MultiFileList> MultiFileList::ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &options,
                                                                MultiFilePushdownInfo &info,
                                                                vector<unique_ptr<Expression>> &filters) const {
-	if (!options.hive_partitioning && !options.filename) {
+	if (!options.hive_partitioning && !options.filename && options.path_template.empty()) {
+		return nullptr;
+	}
+	if (!FiltersMayPruneFiles(options, GetFilterColumns(info, filters))) {
 		return nullptr;
 	}
 
@@ -212,7 +274,17 @@ MultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_pushd
 	auto &context = dynamic_pushdown_info.context;
 	auto &filters = dynamic_pushdown_info.filters;
 
-	if (!options.hive_partitioning && !options.filename) {
+	if (!options.hive_partitioning && !options.filename && options.path_template.empty()) {
+		return nullptr;
+	}
+	vector<Identifier> filter_columns;
+	for (auto &entry : filters) {
+		auto primary_index = column_indexes[entry.GetIndex()].GetPrimaryIndex();
+		if (!IsVirtualColumn(primary_index)) {
+			filter_columns.push_back(names[primary_index]);
+		}
+	}
+	if (!FiltersMayPruneFiles(options, filter_columns)) {
 		return nullptr;
 	}
 
@@ -236,6 +308,28 @@ OpenFileInfo MultiFileList::GetFirstFile() const {
 
 bool MultiFileList::IsEmpty() const {
 	return GetExpandResult() == FileExpandResult::NO_FILES;
+}
+
+optional_idx MultiFileList::EstimateRowsPerFile(idx_t bytes_per_row) const {
+	D_ASSERT(bytes_per_row > 0);
+	MultiFileListScanData scan_data;
+	scan_data.scan_type = MultiFileListScanType::FETCH_IF_AVAILABLE;
+	InitializeScan(scan_data);
+	OpenFileInfo file;
+	idx_t file_count = 0;
+	idx_t row_count = 0;
+	while (Scan(scan_data, file)) {
+		idx_t file_size;
+		if (!file.extended_info || !file.extended_info->TryGetOption("file_size", file_size)) {
+			return optional_idx();
+		}
+		row_count += MaxValue<idx_t>(file_size / bytes_per_row, 1);
+		file_count++;
+	}
+	if (file_count == 0) {
+		return optional_idx();
+	}
+	return row_count / file_count;
 }
 
 unique_ptr<MultiFileList> MultiFileList::Copy() const {
@@ -381,6 +475,29 @@ vector<OpenFileInfo> GlobMultiFileList::GetDisplayFileList(optional_idx max_file
 		result.emplace_back(glob);
 	}
 	return result;
+}
+
+unique_ptr<MultiFileList> GlobMultiFileList::ComplexFilterPushdown(ClientContext &context_p,
+                                                                   const MultiFileOptions &options,
+                                                                   MultiFilePushdownInfo &info,
+                                                                   vector<unique_ptr<Expression>> &filters) const {
+	auto path_template = options.GetPathTemplate();
+	if (!path_template || filters.empty()) {
+		return MultiFileList::ComplexFilterPushdown(context_p, options, info, filters);
+	}
+	auto directory_filter = PathTemplate::CreateDirectoryFilter(path_template, context_p, info, filters);
+	if (!directory_filter) {
+		return MultiFileList::ComplexFilterPushdown(context_p, options, info, filters);
+	}
+	// glob again, skipping the folders the filters rule out - the files are still pruned one by one below. The filters
+	// can rule out every file: that is an empty result, not a missing path
+	auto input = glob_input;
+	input.allow_empty = true;
+	input.directory_filter = std::move(directory_filter);
+	GlobMultiFileList pruned_list(context, globs, std::move(input));
+	auto files = pruned_list.GetAllFiles();
+	PushdownInternal(context_p, options, info, filters, files);
+	return make_uniq<SimpleMultiFileList>(std::move(files));
 }
 
 bool GlobMultiFileList::ExpandNextPath() const {

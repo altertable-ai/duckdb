@@ -13,8 +13,12 @@
 #include "duckdb/common/set.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/parallel/executor_task.hpp"
+// Complete type required: the unique_ptr<PipelineSchedule> in ResolveExternalInputs' signature instantiates the
+// deleter in sanitizer builds of every includer, which rejects a forward declaration.
+#include "duckdb/parallel/pipeline_schedule.hpp"
 
 namespace duckdb {
 
@@ -91,9 +95,16 @@ public:
 	void AddExternalInputCandidate(Pipeline &pipeline, PhysicalOperator &materialized_source,
 	                               PhysicalOperator &external_source, shared_ptr<Pipeline> cte_dependency,
 	                               PhysicalCTE &cte, idx_t consumer_idx);
+	void AddBufferedConsumer(Pipeline &pipeline, PhysicalOperator &materialized_source,
+	                         shared_ptr<Pipeline> cte_dependency, PhysicalCTE &cte, idx_t consumer_idx);
 	void AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pipeline, shared_ptr<Pipeline> cte_dependency,
 	                             bool dependency_added);
-	void ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
+	//! model_runtime_filter_edges must mirror the executor's runtime-filter scheduling condition (initial
+	//! schedule without recursive CTEs), so the analysis sees the edges the executor will add.
+	//! Returns the validated schedule (with runtime-filter edges modeled when requested) so the executor can
+	//! reuse it instead of rebuilding and re-deriving the edges, or nullptr when nothing needed resolution.
+	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
+	                                                   bool model_runtime_filter_edges);
 
 private:
 	unique_ptr<PipelineBuildStateData> data;
@@ -126,6 +137,7 @@ public:
 
 	void AddDependency(shared_ptr<Pipeline> &pipeline);
 	void AddDataflowDependency(shared_ptr<Pipeline> &pipeline);
+	void RemoveDataflowDependency(const shared_ptr<Pipeline> &pipeline);
 	//! The dependencies of this pipeline on pipelines of other MetaPipelines
 	vector<weak_ptr<Pipeline>> GetDependencies() const;
 	//! The dependencies of this pipeline on pipelines of the same MetaPipeline
@@ -155,6 +167,8 @@ public:
 	//! Compute the maximum number of threads for parallel execution of this pipeline
 	//! Returns 1 if the pipeline cannot be parallelized
 	idx_t GetMaxThreads();
+	//! Give back the memory reserved for the working memory of this pipeline's threads, once they are done
+	void ReleaseThreadMemory();
 
 	string ToString() const;
 	void Print() const;
@@ -176,6 +190,10 @@ public:
 
 	optional_ptr<PhysicalOperator> GetSource() {
 		return source;
+	}
+
+	bool HasSourceState() {
+		return bool(GetSourceState());
 	}
 
 	//! Returns whether any of the operators in the pipeline care about preserving order
@@ -220,6 +238,9 @@ private:
 	vector<reference<PhysicalOperator>> operators;
 	//! The sink (i.e. destination) for data; this is e.g. a hash table to-be-built
 	optional_ptr<PhysicalOperator> sink;
+
+	//! The memory reserved for the working memory of the threads running this pipeline
+	unique_ptr<TemporaryMemoryState> thread_memory_state;
 
 	//! The global source state
 	shared_ptr<GlobalSourceState> source_state DUCKDB_GUARDED_BY(source_state_lock);
@@ -278,6 +299,10 @@ private:
 	void PreventBlocking();
 
 	bool TryGetMaxThreads(idx_t &max_threads);
+	//! The memory one thread needs to run this pipeline
+	idx_t ThreadMemory();
+	//! Reserve the working memory of up to max_threads threads, and return how many threads it covers
+	idx_t ReserveThreadMemory(idx_t max_threads);
 	bool ScheduleParallel(shared_ptr<Event> &event);
 	void ScheduleExternalInputEvent(shared_ptr<Event> event);
 };

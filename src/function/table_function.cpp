@@ -171,8 +171,8 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       statistics == rhs.statistics && dependency == rhs.dependency && cardinality == rhs.cardinality &&
 	       pushdown_complex_filter == rhs.pushdown_complex_filter && pushdown_expression == rhs.pushdown_expression &&
 	       to_string == rhs.to_string && to_sql == rhs.to_sql && table_scan_progress == rhs.table_scan_progress &&
-	       get_partition_data == rhs.get_partition_data && get_bind_info == rhs.get_bind_info &&
-	       get_table_entry == rhs.get_table_entry &&
+	       thread_memory == rhs.thread_memory && get_partition_data == rhs.get_partition_data &&
+	       get_bind_info == rhs.get_bind_info && get_table_entry == rhs.get_table_entry &&
 	       projection_expression_pushdown == rhs.projection_expression_pushdown &&
 	       get_multi_file_reader == rhs.get_multi_file_reader && supports_pushdown_type == rhs.supports_pushdown_type &&
 	       is_repeatable == rhs.is_repeatable && get_partition_info == rhs.get_partition_info &&
@@ -202,6 +202,24 @@ bool TableFunctionInput::HandleBlocked(AsyncResult &blocked_result) {
 	case AsyncResultsExecutionMode::SYNCHRONOUS:
 		// run the I/O synchronously, then loop again to resume
 		blocked_result.ExecuteTasksSynchronously();
+		if (blocked_result.GetResultType() != AsyncResultType::HAVE_MORE_OUTPUT) {
+			throw InternalException("Unexpected behaviour from ExecuteTasksSynchronously");
+		}
+		return false;
+	default:
+		throw InternalException("Unexpected AsyncResultsExecutionMode in HandleBlocked");
+	}
+}
+
+bool TableFunctionInput::HandleBlocked(ClientContext &context, AsyncResult &blocked_result) {
+	D_ASSERT(blocked_result.GetResultType() == AsyncResultType::BLOCKED);
+	switch (results_execution_mode) {
+	case AsyncResultsExecutionMode::TASK_EXECUTOR:
+		async_result = std::move(blocked_result);
+		return true;
+	case AsyncResultsExecutionMode::SYNCHRONOUS:
+		// run the I/O here, side by side, then loop again to resume
+		blocked_result.ExecuteTasksSynchronously(context);
 		if (blocked_result.GetResultType() != AsyncResultType::HAVE_MORE_OUTPUT) {
 			throw InternalException("Unexpected behaviour from ExecuteTasksSynchronously");
 		}

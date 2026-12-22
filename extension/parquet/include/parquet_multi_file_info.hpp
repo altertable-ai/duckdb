@@ -93,6 +93,8 @@ struct ParquetMultiFileInfo : MultiFileReaderInterface {
 	                                                           MultiFileGlobalState &global_state) override;
 	unique_ptr<LocalTableFunctionState> InitializeLocalState(ClientContext &, GlobalTableFunctionState &) override;
 
+	idx_t ThreadMemory(ClientContext &context, const MultiFileBindData &bind_data,
+	                   MultiFileGlobalState &global_state) override;
 	bool SupportsReadAhead(const MultiFileBindData &bind_data) const override {
 		return true;
 	}

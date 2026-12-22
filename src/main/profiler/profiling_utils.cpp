@@ -3,13 +3,25 @@
 
 namespace duckdb {
 
+void QueryMetrics::FinalizeMetricValues(GatheredMetrics &info) {
+	annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
+	for (const auto &[key, value] : string_values) {
+		info.SetMetric(key, value);
+	}
+}
+
 void QueryMetrics::FinalizeMetrics(GatheredMetrics &info) {
 	info.SetMetric<MetricQuerySQL>(query_sql);
-	for (const auto &[key, timing] : string_timings) {
-		info.SetMetric(key, static_cast<double>(timing.duration) / 1e9);
-	}
-	for (const auto &[key, count] : string_counters) {
-		info.SetMetric(key, count);
+	{
+		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
+		for (const auto &[key, timing] : string_timings) {
+			info.SetMetric(key, static_cast<double>(timing.duration) / 1e9);
+		}
+		for (const auto &[key, count] : string_counters) {
+			info.SetMetric(key, count);
+		}
+		info.SetMetric<MetricSystemMemoryLimitedPipelines>(memory_limited_pipelines);
+		info.SetMetric<MetricSystemMemoryLimitedThreads>(memory_limited_threads);
 	}
 	for (auto &entry : GetLiveMetrics()) {
 		info.SetMetric(entry.first, std::move(entry.second));

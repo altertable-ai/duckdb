@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
+#include "duckdb/common/multi_file/path_template.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
 namespace duckdb {
@@ -18,9 +19,14 @@ struct PartitioningColumnValue {
 	}
 	PartitioningColumnValue(string key_p, string value_p) : key(std::move(key_p)), value(std::move(value_p)) {
 	}
+	explicit PartitioningColumnValue(Value constant_p) : has_constant(true), constant(std::move(constant_p)) {
+	}
 
 	string key;
 	string value;
+	//! A value that is already typed - from a path template
+	bool has_constant = false;
+	Value constant;
 };
 
 static unordered_map<ProjectionIndex, PartitioningColumnValue>
@@ -32,6 +38,17 @@ GetKnownColumnValues(const string &filename, const HivePartitioningFilterInfo &f
 		auto lookup_column_id = column_map.find(filter_info.filename_column);
 		if (lookup_column_id != column_map.end()) {
 			result.insert(make_pair(lookup_column_id->second, PartitioningColumnValue(filename)));
+		}
+	}
+
+	if (filter_info.path_template) {
+		auto &columns = filter_info.path_template->GetColumns();
+		auto values = filter_info.path_template->GetValues(filename);
+		for (idx_t i = 0; i < columns.size(); i++) {
+			auto lookup_column_id = column_map.find(Identifier(columns[i].name));
+			if (lookup_column_id != column_map.end()) {
+				result.insert(make_pair(lookup_column_id->second, PartitioningColumnValue(std::move(values[i]))));
+			}
 		}
 	}
 
@@ -66,7 +83,9 @@ ConvertKnownColRefToConstants(ClientContext &context, unique_ptr<Expression> &ex
 		if (lookup != known_column_values.end()) {
 			auto &partition_val = lookup->second;
 			Value result_val;
-			if (partition_val.key.empty()) {
+			if (partition_val.has_constant) {
+				result_val = partition_val.constant.DefaultCastAs(bound_colref.GetReturnType());
+			} else if (partition_val.key.empty()) {
 				// filename column - use directly
 				result_val = Value(partition_val.value);
 			} else {
@@ -189,7 +208,7 @@ void HivePartitioning::ApplyFiltersToFileList(ClientContext &context, vector<Ope
 	unordered_set<idx_t> filters_applied_to_files;
 	auto table_index = info.table_index;
 
-	if ((!filter_info.filename_enabled && !filter_info.hive_enabled) || filters.empty()) {
+	if ((!filter_info.filename_enabled && !filter_info.hive_enabled && !filter_info.path_template) || filters.empty()) {
 		return;
 	}
 

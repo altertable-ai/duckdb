@@ -37,6 +37,14 @@ struct CreateCopyFunctionInfo;
 struct CreateTypeInfo;
 
 struct DropInfo;
+class EntryScanFilters;
+
+//! Parameters of a schema scan: the entry type, the per-entry callback and any filters pushed down on the entries.
+struct SchemaScanInfo {
+	CatalogType type;
+	const std::function<void(CatalogEntry &)> &callback;
+	optional_ptr<const EntryScanFilters> filter;
+};
 
 //! A schema in the catalog
 class SchemaCatalogEntry : public InCatalogEntry {
@@ -50,6 +58,10 @@ public:
 
 public:
 	unique_ptr<CreateInfo> GetInfo() const override;
+	//! The tags of the schema as seen by the transaction of the context
+	virtual InsertionOrderPreservingMap<string> GetTags(ClientContext &context) const {
+		return tags;
+	}
 
 	//! The parent schema if this is a nested schema, or nullptr for a top-level schema
 	virtual optional_ptr<SchemaCatalogEntry> GetParentSchema() const {
@@ -57,7 +69,7 @@ public:
 	}
 
 	//! The full path of this schema (its parent chain outermost first, ending with this schema's own name)
-	vector<Identifier> GetSchemaPath() const;
+	DUCKDB_API vector<Identifier> GetSchemaPath() const;
 	//! The schema path formatted as a SQL name, without the catalog.
 	DUCKDB_API string GetSchemaName() const;
 	//! The fully qualified name of an entry in this schema: [catalog, schema path..., entry_name]
@@ -71,6 +83,9 @@ public:
 	                             const std::function<void(CatalogEntry &)> &callback);
 	//! Scan the specified catalog set, invoking the callback method for every committed entry
 	virtual void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) = 0;
+	//! Scan the entries of `info.type`, filtered by `info.filter`. An override may return a superset of the matches, so
+	//! callers that need exact results re-check them.
+	DUCKDB_API virtual void Scan(ClientContext &context, SchemaScanInfo &info);
 	//! Visit this schema and its descendants in depth-first, parent-before-child order.
 	DUCKDB_API void ScanSchemaTree(CatalogTransaction transaction,
 	                               const std::function<void(SchemaCatalogEntry &)> &callback);

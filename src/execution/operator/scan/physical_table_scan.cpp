@@ -200,7 +200,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 					return SourceResultType::BLOCKED;
 				}
 			}
-			data.async_result.ExecuteTasksSynchronously();
+			data.async_result.ExecuteTasksSynchronously(context.client);
 			return SourceResultType::HAVE_MORE_OUTPUT;
 		}
 		return AsyncResult::GetSourceResultType(output_async_result, chunk.size());
@@ -225,6 +225,14 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 		g_state.in_out_final = true;
 	}
 	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
+}
+
+idx_t PhysicalTableScan::SourceThreadMemory(ClientContext &context, GlobalSourceState &gstate_p) const {
+	auto &gstate = gstate_p.Cast<TableScanGlobalSourceState>();
+	if (!function.thread_memory || !gstate.global_state) {
+		return 0;
+	}
+	return function.thread_memory(context, bind_data.get(), gstate.global_state.get());
 }
 
 ProgressData PhysicalTableScan::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
