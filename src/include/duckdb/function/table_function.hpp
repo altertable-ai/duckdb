@@ -383,6 +383,9 @@ typedef bool (*table_function_is_repeatable_t)(optional_ptr<const FunctionData> 
 
 typedef double (*table_function_progress_t)(ClientContext &context, const FunctionData *bind_data,
                                             const GlobalTableFunctionState *global_state);
+//! The memory each thread scanning with the function holds, besides a chunk of its output
+typedef idx_t (*table_function_thread_memory_t)(ClientContext &context, const FunctionData *bind_data,
+                                                GlobalTableFunctionState *global_state);
 typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies, const FunctionData *bind_data);
 typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
                                                                    const FunctionData *bind_data);
@@ -516,6 +519,8 @@ public:
 	table_function_to_sql_t to_sql = nullptr;
 	//! (Optional) return how much of the table we have scanned up to this point (% of the data)
 	table_function_progress_t table_scan_progress;
+	//! (Optional) returns the memory each scanning thread holds, besides a chunk of its output
+	table_function_thread_memory_t thread_memory = nullptr;
 	//! (Optional) returns the partition info of the current scan operator
 	table_function_get_partition_data_t get_partition_data;
 	//! (Optional) returns extra bind info

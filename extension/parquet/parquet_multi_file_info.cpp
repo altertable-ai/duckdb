@@ -559,6 +559,33 @@ unique_ptr<GlobalTableFunctionState> ParquetMultiFileInfo::InitializeGlobalState
 	return make_uniq<ParquetReadGlobalState>(global_state.op);
 }
 
+idx_t ParquetMultiFileInfo::ThreadMemory(ClientContext &context, const MultiFileBindData &bind_data,
+                                         MultiFileGlobalState &global_state) {
+	// A thread reads the column chunks of a row group, compressed, for the columns the scan projects. Estimate it from
+	// the first file that is open, if any
+	lock_guard<mutex> guard(global_state.lock);
+	for (auto &reader_data : global_state.readers) {
+		if (reader_data->file_state != MultiFileFileState::OPEN || !reader_data->reader) {
+			continue;
+		}
+		auto &reader = reader_data->reader->Cast<ParquetReader>();
+		auto file_metadata = reader.GetFileMetadata();
+		if (!file_metadata || file_metadata->row_groups.empty() || reader.columns.empty()) {
+			return 0;
+		}
+		idx_t compressed_size = 0;
+		for (auto &row_group : file_metadata->row_groups) {
+			for (auto &column_chunk : row_group.columns) {
+				compressed_size += NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size);
+			}
+		}
+		const auto row_group_size = compressed_size / file_metadata->row_groups.size();
+		const auto projected_columns = MinValue(global_state.column_indexes.size(), reader.columns.size());
+		return row_group_size / reader.columns.size() * projected_columns;
+	}
+	return 0;
+}
+
 unique_ptr<LocalTableFunctionState> ParquetMultiFileInfo::InitializeLocalState(ClientContext &,
                                                                                GlobalTableFunctionState &) {
 	return make_uniq<ParquetReadLocalState>();

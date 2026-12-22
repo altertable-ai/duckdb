@@ -493,3 +493,36 @@ TEST_CASE("Take an owned profiling snapshot during streaming", "[capi]") {
 	duckdb_destroy_profiling_info_snapshot(&snapshot);
 	REQUIRE(!snapshot);
 }
+
+TEST_CASE("A profiling snapshot taken after a streamed query ends has its query-level metrics", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("SET threads = 4"));
+	REQUIRE_NO_FAIL(tester.Query("PRAGMA enable_profiling = 'no_output'"));
+	REQUIRE_NO_FAIL(tester.Query("SET tracked_metrics = ['operator.name', 'system.memory_limited_pipelines']"));
+
+	duckdb_prepared_statement prepared = nullptr;
+	REQUIRE(duckdb_prepare(tester.connection, "SELECT range FROM range(10000000)", &prepared) == DuckDBSuccess);
+	duckdb_result result;
+	REQUIRE(duckdb_execute_prepared_streaming(prepared, &result) == DuckDBSuccess);
+
+	auto chunk = duckdb_stream_fetch_chunk(result);
+	REQUIRE(chunk);
+	duckdb_destroy_data_chunk(&chunk);
+	// the query-level metrics are only gathered once the query ends
+	auto running_snapshot = duckdb_get_profiling_info_snapshot(tester.connection);
+	REQUIRE(running_snapshot);
+	REQUIRE(!FindChildWithKey(running_snapshot, "memory_limited_pipelines"));
+
+	while ((chunk = duckdb_stream_fetch_chunk(result))) {
+		duckdb_destroy_data_chunk(&chunk);
+	}
+	auto final_snapshot = duckdb_get_profiling_info_snapshot(tester.connection);
+	REQUIRE(final_snapshot);
+	REQUIRE(FindChildWithKey(final_snapshot, "memory_limited_pipelines"));
+
+	duckdb_destroy_profiling_info_snapshot(&running_snapshot);
+	duckdb_destroy_profiling_info_snapshot(&final_snapshot);
+	duckdb_destroy_result(&result);
+	duckdb_destroy_prepare(&prepared);
+}

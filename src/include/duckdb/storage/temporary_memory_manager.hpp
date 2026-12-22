@@ -35,6 +35,9 @@ public:
 	void SetRemainingSize(idx_t new_remaining_size);
 	//! Set the remaining size needed for this state and update the reservation
 	void SetRemainingSizeAndUpdateReservation(ClientContext &context, idx_t new_remaining_size);
+	//! Set the remaining size needed for this state and reserve it from the free memory, without trading it off
+	//! against the other states: for memory that can't be spilled, such as the working memory of a pipeline's threads
+	void SetRemainingSizeAndReserveFreeMemory(ClientContext &context, idx_t new_remaining_size);
 	//! Set the remaining size to 0 (NOTE: updates the reservation to 0 as well)
 	void SetZero();
 	//! Get the remaining size that was set for this state
@@ -108,6 +111,9 @@ private:
 	void UpdateConfiguration(ClientContext &context) DUCKDB_REQUIRES(lock);
 	//! Update the TemporaryMemoryState to the new remaining size, and updates the reservation (must hold the lock)
 	void UpdateState(ClientContext &context, TemporaryMemoryState &temporary_memory_state) DUCKDB_REQUIRES(lock);
+	//! Reserve the remaining size of the TemporaryMemoryState from the free memory, at least its minimum reservation
+	//! (must hold the lock)
+	void ReserveFreeMemory(ClientContext &context, TemporaryMemoryState &temporary_memory_state) DUCKDB_REQUIRES(lock);
 	//! Set the remaining size of a TemporaryMemoryState (must hold the lock)
 	void SetRemainingSize(TemporaryMemoryState &temporary_memory_state, idx_t new_remaining_size) DUCKDB_REQUIRES(lock);
 	//! Set the reservation of a TemporaryMemoryState (must hold the lock)

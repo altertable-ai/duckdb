@@ -4984,6 +4984,23 @@ unique_ptr<LocalSinkState> PhysicalCopyToFile::GetLocalSinkState(ExecutionContex
 	return make_uniq<CopyToFileLocalState>(*this, context, gstate);
 }
 
+idx_t PhysicalCopyToFile::SinkThreadMemory(ClientContext &context) const {
+	// A thread buffers a batch, such as a Parquet row group, before it writes it, then the function encodes the whole
+	// batch next to it when it flushes
+	idx_t row_width = 0;
+	for (auto &type : expected_types) {
+		row_width += GetTypeIdSize(type.InternalType());
+	}
+	auto batch_bytes = batch_size_bytes.IsValid() ? batch_size_bytes.GetIndex() : NumericLimits<idx_t>::Maximum();
+	if (batch_size.IsValid() && row_width > 0 && batch_size.GetIndex() <= batch_bytes / row_width) {
+		batch_bytes = batch_size.GetIndex() * row_width;
+	}
+	if (batch_bytes == NumericLimits<idx_t>::Maximum()) {
+		return 0;
+	}
+	return batch_bytes <= NumericLimits<idx_t>::Maximum() / 2 ? 2 * batch_bytes : batch_bytes;
+}
+
 SinkResultType PhysicalCopyToFile::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<CopyToFileGlobalState>();
 	auto &lstate = input.local_state.Cast<CopyToFileLocalState>();
