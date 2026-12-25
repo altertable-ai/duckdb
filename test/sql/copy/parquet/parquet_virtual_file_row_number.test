@@ -21,3 +21,23 @@ select i, j, parse_path(filename)[-2:], file_row_number from '{DATA_DIR}/parquet
 1	a	[glob, t1.parquet]	0
 2	b	[glob, t2.parquet]	0
 3	c	[glob2, t1.parquet]	0
+
+# Prune intervening row groups and read across a boundary into the short final group.
+statement ok
+COPY (SELECT i FROM range(8195) t(i)) TO '{TEST_DIR}/offsets.parquet' (ROW_GROUP_SIZE 2048);
+
+query II
+SELECT i, file_row_number FROM '{TEST_DIR}/offsets.parquet'
+WHERE file_row_number = 0 OR file_row_number BETWEEN 8191 AND 8194
+ORDER BY file_row_number;
+----
+0	0
+8191	8191
+8192	8192
+8193	8193
+8194	8194
+
+query II
+SELECT min(file_row_number), max(file_row_number) FROM '{TEST_DIR}/offsets.parquet';
+----
+0	8194

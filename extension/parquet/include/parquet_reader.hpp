@@ -434,6 +434,7 @@ public:
 
 	idx_t NumRows() const;
 	idx_t NumRowGroups() const;
+	idx_t GetRowGroupOffset(idx_t group_idx) const;
 	idx_t GetFileSize() const;
 	idx_t GetDataSize() const;
 
@@ -491,6 +492,8 @@ private:
 	ParquetReader(ClientContext &context, ParquetOptions parquet_options,
 	              shared_ptr<ParquetFileMetadataCache> metadata);
 
+	//! Cumulative row counts, excluding the last group.
+	vector<idx_t> row_group_ends;
 	void InitializeSchema(ClientContext &context);
 	//! Parse the schema of the file
 	unique_ptr<ParquetColumnSchema> ParseSchema(ClientContext &context);
