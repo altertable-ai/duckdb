@@ -133,6 +133,8 @@ static void ListHasAllFunction(DataChunk &args, ExpressionState &state, Vector &
 	const auto probe_data = FlatVector::GetData<string_t>(r_sortkey_vec);
 
 	string_set_t set;
+	const bool constant_build = l_vec.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	bool reuse_set = false;
 
 	BinaryExecutor::Execute<list_entry_t, list_entry_t, bool>(
 	    l_vec, r_vec, result, [&](const list_entry_t &build_list, const list_entry_t &probe_list) {
@@ -141,15 +143,17 @@ static void ListHasAllFunction(DataChunk &args, ExpressionState &state, Vector &
 			    return true;
 		    }
 
-		    // Reset the set
-		    set.clear();
-
-		    // Build the set
-		    for (auto idx = build_list.offset; idx < build_list.offset + build_list.length; idx++) {
-			    const auto entry_idx = build_format.sel->get_index(idx);
-			    if (build_format.validity.RowIsValid(entry_idx)) {
-				    set.insert(build_data[entry_idx]);
+		    // A constant list only needs one set per chunk, built on the first non-empty probe.
+		    if (!reuse_set) {
+			    set.clear();
+			    for (auto idx = build_list.offset; idx < build_list.offset + build_list.length; idx++) {
+				    const auto entry_idx = build_format.sel->get_index(idx);
+				    if (build_format.validity.RowIsValid(entry_idx)) {
+					    set.insert(build_data[entry_idx]);
+				    }
 			    }
+
+			    reuse_set = constant_build;
 		    }
 
 		    // Probe the set

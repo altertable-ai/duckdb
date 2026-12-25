@@ -277,3 +277,27 @@ select l1 <@ NULL from tbl;
 NULL
 NULL
 
+# A constant build list with empty and NULL probes before the first lookup
+query III
+SELECT list_has_all([1, 2, NULL], l), [1, 2, NULL] @> l, l <@ [1, 2, NULL]
+FROM (VALUES ([]), (NULL), ([2, NULL, 2]), ([3]), ([NULL]), ([1, 2])) t(l);
+----
+1	1	1
+NULL	NULL	NULL
+1	1	1
+0	0	0
+1	1	1
+1	1	1
+
+# Repeated lookups of long string keys across chunks
+query I
+SELECT count(*) FROM range(10000) t(i)
+WHERE list_has_all(['a long string value 1', 'a long string value 2'], ['a long string value ' || (i % 4)]);
+----
+5000
+
+# A changing build list must not reuse a previous row's keys
+query I
+SELECT count(*) FROM range(10000) t(i) WHERE [i, i + 1] @> [1];
+----
+2
