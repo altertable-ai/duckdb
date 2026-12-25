@@ -14,35 +14,39 @@ template <bool LTRIM, bool RTRIM>
 struct TrimOperator {
 	template <class INPUT_TYPE, class RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input, StringHeap &heap) {
+		return Trim(input, heap,
+		            [](int32_t codepoint) { return utf8proc_category(codepoint) == UTF8PROC_CATEGORY_ZS; });
+	}
+
+	template <class PREDICATE>
+	static string_t Trim(string_t input, StringHeap &heap, PREDICATE should_trim) {
 		auto data = input.GetData();
-		auto size = input.GetSize();
-
-		int32_t codepoint;
-
-		// Find the first character that is not left trimmed
 		idx_t begin = 0;
+		idx_t end = input.GetSize();
+		int32_t codepoint;
 		if (LTRIM) {
-			while (begin < size) {
-				auto bytes = DecodeCodepoint(data + begin, size - begin, codepoint);
-				if (utf8proc_category(codepoint) != UTF8PROC_CATEGORY_ZS) {
+			while (begin < end) {
+				auto bytes = DecodeCodepoint(data + begin, end - begin, codepoint);
+				if (!should_trim(codepoint)) {
 					break;
 				}
 				begin += bytes;
 			}
 		}
 
-		// Find the last character that is not right trimmed
-		idx_t end;
 		if (RTRIM) {
-			end = begin;
-			for (auto next = begin; next < size;) {
-				next += DecodeCodepoint(data + next, size - next, codepoint);
-				if (utf8proc_category(codepoint) != UTF8PROC_CATEGORY_ZS) {
-					end = next;
+			while (end > begin) {
+				// Skip UTF-8 continuation bytes to find the start of the final codepoint.
+				auto pos = end - 1;
+				while (pos > begin && !IsCharacter(data[pos])) {
+					pos--;
 				}
+				DecodeCodepoint(data + pos, end - pos, codepoint);
+				if (!should_trim(codepoint)) {
+					break;
+				}
+				end = pos;
 			}
-		} else {
-			end = size;
 		}
 
 		// Copy the trimmed string
@@ -73,49 +77,20 @@ static void GetIgnoredCodepoints(string_t ignored, unordered_set<int32_t> &ignor
 
 template <bool LTRIM, bool RTRIM>
 static void BinaryTrimFunction(DataChunk &input, ExpressionState &state, Vector &result) {
+	const bool constant = input.data[1].GetVectorType() == VectorType::CONSTANT_VECTOR;
+	unordered_set<int32_t> constant_codepoints;
+	bool initialized = false;
+	auto &heap = StringVector::GetStringHeap(result);
 	BinaryExecutor::Execute<string_t, string_t, string_t>(
-	    input.data[0], input.data[1], result, [&](string_t input, string_t ignored) {
-		    auto data = input.GetData();
-		    auto size = input.GetSize();
-
-		    unordered_set<int32_t> ignored_codepoints;
-		    GetIgnoredCodepoints(ignored, ignored_codepoints);
-
-		    int32_t codepoint;
-
-		    // Find the first character that is not left trimmed
-		    idx_t begin = 0;
-		    if (LTRIM) {
-			    while (begin < size) {
-				    auto bytes = DecodeCodepoint(data + begin, size - begin, codepoint);
-				    if (ignored_codepoints.find(codepoint) == ignored_codepoints.end()) {
-					    break;
-				    }
-				    begin += bytes;
-			    }
+	    input.data[0], input.data[1], result, [&](string_t value, string_t ignored) {
+		    unordered_set<int32_t> row_codepoints;
+		    auto &codepoints = constant ? constant_codepoints : row_codepoints;
+		    if (!initialized) {
+			    GetIgnoredCodepoints(ignored, codepoints);
+			    initialized = constant;
 		    }
-
-		    // Find the last character that is not right trimmed
-		    idx_t end;
-		    if (RTRIM) {
-			    end = begin;
-			    for (auto next = begin; next < size;) {
-				    next += DecodeCodepoint(data + next, size - next, codepoint);
-				    if (ignored_codepoints.find(codepoint) == ignored_codepoints.end()) {
-					    end = next;
-				    }
-			    }
-		    } else {
-			    end = size;
-		    }
-
-		    // Copy the trimmed string
-		    auto target = StringVector::EmptyString(result, end - begin);
-		    auto output = target.GetDataWriteable();
-		    memcpy(output, data + begin, end - begin);
-
-		    target.Finalize();
-		    return target;
+		    return TrimOperator<LTRIM, RTRIM>::Trim(
+		        value, heap, [&](int32_t codepoint) { return codepoints.find(codepoint) != codepoints.end(); });
 	    });
 }
 

@@ -136,3 +136,28 @@ statement error
 select TRIM('hello', 'world', 'aaa')
 ----
 <REGEX>:.*Binder Error: No function matches.*trim().*
+
+# Reverse traversal must stop at a complete codepoint, even next to multibyte spaces.
+query TTT
+SELECT trim(chr(160) || '🦆' || chr(12288)), rtrim('é🦆あ', 'あ🦆'), trim('あ🦆あ', 'あ🦆')
+----
+🦆	é	(empty)
+
+# A constant trim set with duplicate codepoints, NULL input, and multiple chunks.
+query III
+SELECT count(*) FILTER (WHERE trim(s, 'あ🦆あ') = 'é'),
+       count(*) FILTER (WHERE ltrim(s, 'あ🦆あ') = 'é🦆'),
+       count(*) FILTER (WHERE rtrim(s, 'あ🦆あ') = 'あé')
+FROM (SELECT CASE WHEN i % 2 = 1 THEN 'あé🦆' END AS s FROM range(10000) t(i));
+----
+5000	5000	5000
+
+# Vary the trim set within a chunk.
+query T
+SELECT trim('あé🦆', chars) FROM (VALUES ('あ'), ('🦆'), (NULL), (''), ('あ🦆')) t(chars);
+----
+é🦆
+あé
+NULL
+あé🦆
+é
