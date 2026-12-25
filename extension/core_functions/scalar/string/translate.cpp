@@ -13,27 +13,22 @@
 
 namespace duckdb {
 
-static string_t TranslateScalarFunction(const string_t &haystack, const string_t &needle, const string_t &thread,
-                                        vector<char> &result) {
-	// Get information about the haystack, the needle and the "thread"
-	auto input_haystack = haystack.GetData();
-	auto size_haystack = haystack.GetSize();
+struct TranslateMapping {
+	TranslateMapping(const string_t &needle, const string_t &thread);
+	unordered_map<int32_t, int32_t> to_replace;
+	unordered_set<int32_t> to_delete;
+};
 
+TranslateMapping::TranslateMapping(const string_t &needle, const string_t &thread) {
 	auto input_needle = needle.GetData();
 	auto size_needle = needle.GetSize();
 
 	auto input_thread = thread.GetData();
 	auto size_thread = thread.GetSize();
 
-	// Reuse the buffer
-	result.clear();
-	result.reserve(size_haystack);
-
 	idx_t i = 0, j = 0;
-	int sz = 0, c_sz = 0;
+	int32_t sz = 0;
 
-	// Character to be replaced
-	unordered_map<int32_t, int32_t> to_replace;
 	while (i < size_needle && j < size_thread) {
 		auto codepoint_needle = Utf8Proc::UTF8ToCodepoint(input_needle, sz, size_needle - i);
 		input_needle += sz;
@@ -41,31 +36,38 @@ static string_t TranslateScalarFunction(const string_t &haystack, const string_t
 		auto codepoint_thread = Utf8Proc::UTF8ToCodepoint(input_thread, sz, size_thread - j);
 		input_thread += sz;
 		j += UnsafeNumericCast<idx_t>(sz);
-		// Ignore unicode character that is existed in to_replace
+		// The first occurrence of a character wins.
 		if (to_replace.count(codepoint_needle) == 0) {
 			to_replace[codepoint_needle] = codepoint_thread;
 		}
 	}
 
-	// Character to be deleted
-	unordered_set<int32_t> to_delete;
 	while (i < size_needle) {
 		auto codepoint_needle = Utf8Proc::UTF8ToCodepoint(input_needle, sz, size_needle - i);
 		input_needle += sz;
 		i += UnsafeNumericCast<idx_t>(sz);
-		// Add unicode character that will be deleted
 		if (to_replace.count(codepoint_needle) == 0) {
 			to_delete.insert(codepoint_needle);
 		}
 	}
+}
 
+static string_t TranslateScalarFunction(const string_t &haystack, const TranslateMapping &mapping,
+                                        vector<char> &result) {
+	auto input_haystack = haystack.GetData();
+	auto size_haystack = haystack.GetSize();
+	result.clear();
+	result.reserve(size_haystack);
+
+	int32_t sz = 0, c_sz = 0;
 	char c[5] = {'\0', '\0', '\0', '\0', '\0'};
-	for (i = 0; i < size_haystack; i += UnsafeNumericCast<idx_t>(sz)) {
+	for (idx_t i = 0; i < size_haystack; i += UnsafeNumericCast<idx_t>(sz)) {
 		auto codepoint_haystack = Utf8Proc::UTF8ToCodepoint(input_haystack, sz, size_haystack - i);
-		if (to_replace.count(codepoint_haystack) != 0) {
-			Utf8Proc::CodepointToUtf8(to_replace[codepoint_haystack], c_sz, c);
+		auto replacement = mapping.to_replace.find(codepoint_haystack);
+		if (replacement != mapping.to_replace.end()) {
+			Utf8Proc::CodepointToUtf8(replacement->second, c_sz, c);
 			result.insert(result.end(), c, c + c_sz);
-		} else if (to_delete.count(codepoint_haystack) == 0) {
+		} else if (mapping.to_delete.count(codepoint_haystack) == 0) {
 			result.insert(result.end(), input_haystack, input_haystack + sz);
 		}
 		input_haystack += sz;
@@ -84,12 +86,18 @@ static void TranslateFunction(DataChunk &args, ExpressionState &state, Vector &r
 	const auto &needle_vector = args.data[1];
 	const auto &thread_vector = args.data[2];
 
+	const bool constant_mapping = needle_vector.GetVectorType() == VectorType::CONSTANT_VECTOR &&
+	                              thread_vector.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	optional<TranslateMapping> mapping;
 	vector<char> buffer;
 	auto &heap = StringVector::GetStringHeap(result);
 	TernaryExecutor::Execute<string_t, string_t, string_t, string_t>(
 	    haystack_vector, needle_vector, thread_vector, result,
 	    [&](string_t input_string, string_t needle_string, string_t thread_string) {
-		    return heap.AddString(TranslateScalarFunction(input_string, needle_string, thread_string, buffer));
+		    if (!constant_mapping || !mapping) {
+			    mapping.emplace(needle_string, thread_string);
+		    }
+		    return heap.AddString(TranslateScalarFunction(input_string, *mapping, buffer));
 	    });
 }
 

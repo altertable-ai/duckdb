@@ -120,6 +120,24 @@ HELLO
 MOtörHEad
 Hi
 
+# A constant map can include replacements, duplicates and deletions across chunks.
+query I
+SELECT count(*) FROM range(5000) t(i)
+WHERE translate(CASE WHEN i = 0 THEN NULL ELSE 'a🐱b' || i END, 'a🐱ab', 'ä🦆') = 'ä🦆' || i;
+----
+4999
+
+# A changing source or target requires a new map for each valid row.
+query TT
+SELECT translate('ab', x, 'X'), translate('ab', 'ab', x)
+FROM (VALUES ('a'), (NULL), ('b'), ('ba'), ('')) t(x);
+----
+Xb	a
+NULL	NULL
+aX	b
+X	ba
+ab	(empty)
+
 # test incorrect usage of translate
 statement error
 select TRANSLATE(1)
