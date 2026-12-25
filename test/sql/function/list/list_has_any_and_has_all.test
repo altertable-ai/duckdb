@@ -12,6 +12,32 @@ select list_has_all([1,2,3], [2,3,4]);
 ----
 false
 
+# Empty and NULL probes before the first lookup, with a constant on either side.
+query II
+SELECT list_has_any([1, 1, NULL, 3], l), l && [1, 1, NULL, 3]
+FROM (VALUES ([]), (NULL), ([1]), ([NULL]), ([2]), ([2, 3]), ([4, 5, 6, 7, 8])) t(l);
+----
+0	0
+NULL	NULL
+1	1
+0	0
+0	0
+1	1
+0	0
+
+# Cross chunk boundaries with both early hits and misses.
+query II
+SELECT countif(list_has_any(range(1024), [0, i])), countif(list_has_any([i], range(1024)))
+FROM range(4099) t(i);
+----
+4099	1024
+
+# A much larger constant with immediate matches and a missing key.
+query I
+SELECT countif(list_has_any([i], range(65536))) FROM (VALUES (0), (1), (65536)) t(i);
+----
+2
+
 # Test NULLs
 
 statement ok

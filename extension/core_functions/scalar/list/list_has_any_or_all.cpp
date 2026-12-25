@@ -42,6 +42,11 @@ static void ListHasAnyFunction(DataChunk &args, ExpressionState &, Vector &resul
 	const auto l_sortkey_ptr = FlatVector::GetData<string_t>(l_sortkey_vec);
 	const auto r_sortkey_ptr = FlatVector::GetData<string_t>(r_sortkey_vec);
 
+	// Only build a constant side once if its set costs at most one key per row in this chunk.
+	const bool left_constant = l_vec.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const bool right_constant = r_vec.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const bool constant_build = left_constant != right_constant && (left_constant ? l_size : r_size) <= args.size();
+	bool reuse_set = false;
 	string_set_t set;
 
 	BinaryExecutor::Execute<list_entry_t, list_entry_t, bool>(
@@ -60,8 +65,8 @@ static void ListHasAnyFunction(DataChunk &args, ExpressionState &, Vector &resul
 		    auto build_format = &l_child_format;
 		    auto probe_format = &r_child_format;
 
-		    // Use the smaller list to build the set
-		    if (r_list.length < l_list.length) {
+		    // Otherwise build the smaller list for each row.
+		    if (constant_build ? right_constant : r_list.length < l_list.length) {
 			    build_list = r_list;
 			    probe_list = l_list;
 
@@ -72,15 +77,15 @@ static void ListHasAnyFunction(DataChunk &args, ExpressionState &, Vector &resul
 			    probe_format = &l_child_format;
 		    }
 
-		    // Reset the set
-		    set.clear();
-
-		    // Build the set
-		    for (auto idx = build_list.offset; idx < build_list.offset + build_list.length; idx++) {
-			    const auto entry_idx = build_format->sel->get_index(idx);
-			    if (build_format->validity.RowIsValid(entry_idx)) {
-				    set.insert(build_data[entry_idx]);
+		    if (!reuse_set) {
+			    set.clear();
+			    for (auto idx = build_list.offset; idx < build_list.offset + build_list.length; idx++) {
+				    const auto entry_idx = build_format->sel->get_index(idx);
+				    if (build_format->validity.RowIsValid(entry_idx)) {
+					    set.insert(build_data[entry_idx]);
+				    }
 			    }
+			    reuse_set = constant_build;
 		    }
 		    // Probe the set
 		    for (auto idx = probe_list.offset; idx < probe_list.offset + probe_list.length; idx++) {
