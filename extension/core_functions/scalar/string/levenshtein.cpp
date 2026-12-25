@@ -16,6 +16,24 @@ namespace duckdb {
 
 template <class T>
 static idx_t LevenshteinDistance(Context &context, const T *txt_str, idx_t txt_len, const T *tgt_str, idx_t tgt_len) {
+	// Matching prefixes and suffixes do not contribute to the edit distance.
+	while (txt_len && tgt_len && *txt_str == *tgt_str) {
+		if (txt_len % STANDARD_VECTOR_SIZE == 0) {
+			context.FastInterruptCheck();
+		}
+		txt_str++;
+		tgt_str++;
+		txt_len--;
+		tgt_len--;
+	}
+	while (txt_len && tgt_len && txt_str[txt_len - 1] == tgt_str[tgt_len - 1]) {
+		if (txt_len % STANDARD_VECTOR_SIZE == 0) {
+			context.FastInterruptCheck();
+		}
+		txt_len--;
+		tgt_len--;
+	}
+
 	// If one string is empty, the distance equals the length of the other string
 	if (txt_len == 0) {
 		return tgt_len;

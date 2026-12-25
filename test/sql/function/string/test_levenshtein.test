@@ -281,3 +281,16 @@ NULL
 2
 NULL
 NULL
+
+# A common prefix and suffix can leave either middle empty.
+query II
+SELECT levenshtein(a, b), levenshtein(b, a)
+FROM (VALUES ('aaaa', 'aaaaaa'), ('abc', 'aXYbc'), ('🦆café', '🦆cafe'), ('áxö', 'á🦆🦆ö'),
+             ('abc' || chr(0) || '123', 'abc123'), ('東京', '東京')) t(a,b)
+----
+2	2
+2	2
+1	1
+2	2
+1	1
+0	0
