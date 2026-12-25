@@ -41,3 +41,21 @@ query II
 SELECT min(file_row_number), max(file_row_number) FROM '{TEST_DIR}/offsets.parquet';
 ----
 0	8194
+
+# Vary the row widths so even non-final groups have different row counts.
+statement ok
+COPY (
+    SELECT i, repeat(md5(i::VARCHAR), CASE WHEN i < 2048 THEN 10 ELSE 1 END) AS payload
+    FROM range(16389) t(i) ORDER BY i
+) TO '{TEST_DIR}/uneven_offsets.parquet' (ROW_GROUP_SIZE_BYTES 300000);
+
+# The deletion filter addresses physical rows across groups, even after pruning.
+query IIII
+SELECT count(*), min(i), max(i), countif(i <> file_row_number)
+FROM read_parquet([{
+    'filename': '{TEST_DIR}/uneven_offsets.parquet',
+    'filter_query': 'SELECT 8190::BIGINT, 16387::BIGINT, NULL::BIT'
+}])
+WHERE i >= 8000;
+----
+8197	8190	16386	0
