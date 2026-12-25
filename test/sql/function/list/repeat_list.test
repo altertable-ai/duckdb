@@ -77,3 +77,20 @@ statement error
 SELECT repeat([1, 2, 3], 6148914691236517206);
 ----
 Out of Range Error
+
+# A singleton can start at any child offset. Cover multiple batches and a short final batch.
+query IIII
+SELECT len(r), r[1], r[2049], r[-1]
+FROM (SELECT repeat(l, n) r FROM (VALUES ([0, 1], 2), ([2], 4097), ([NULL], 2049), ([4], 3)) t(l, n));
+----
+4	0	NULL	1
+4097	2	2	2
+2049	NULL	NULL	NULL
+3	4	NULL	4
+
+query II
+SELECT r[2048], r[2049]
+FROM (SELECT repeat([[i, NULL]], 2049) r FROM range(2) t(i));
+----
+[0, NULL]	[0, NULL]
+[1, NULL]	[1, NULL]

@@ -67,6 +67,7 @@ static void RepeatListFunction(DataChunk &args, ExpressionState &, Vector &resul
 	auto list_entries = list_vector.Values<list_entry_t>();
 	auto cnt_entries = cnt_vector.Values<int64_t>();
 
+	SelectionVector repeated;
 	auto result_writer = FlatVector::Writer<list_entry_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {
 		auto list_entry = list_entries[i];
@@ -87,6 +88,21 @@ static void RepeatListFunction(DataChunk &args, ExpressionState &, Vector &resul
 		// size fails before we enter a 10^N-iteration Append loop
 		ListVector::Reserve(result, ListVector::GetListSize(result) + result_length);
 		auto list = result_writer.WriteDynamicList();
+		if (list_input.length == 1 && copy_count > 1) {
+			// Reuse a bounded selection to append the same element in batches.
+			if (!repeated.IsSet()) {
+				repeated.Initialize();
+			}
+			const auto batch_size = MinValue<idx_t>(copy_count, STANDARD_VECTOR_SIZE);
+			for (idx_t j = 0; j < batch_size; j++) {
+				repeated.set_index(j, list_input.offset);
+			}
+			for (idx_t j = 0; j < copy_count; j += batch_size) {
+				const auto n = MinValue<idx_t>(batch_size, copy_count - j);
+				list.Append(source_child, repeated, n, 0, n);
+			}
+			continue;
+		}
 		for (idx_t j = 0; j < copy_count; j++) {
 			list.Append(source_child, *FlatVector::IncrementalSelectionVector(), list_input.offset + list_input.length,
 			            list_input.offset, list_input.length);
