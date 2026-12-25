@@ -134,12 +134,19 @@ bool TryGetValueFromStats(Context &context, const PartitionStatistics &stats, co
 	if (!column_stats) {
 		return false;
 	}
-	if (!stats.partition_row_group->MinMaxIsExact(storage_index) || stats.partition_row_group->HasPendingWrites()) {
+	if (stats.partition_row_group->HasPendingWrites()) {
+		return false;
+	}
+	// All-NULL partitions contribute no value and need not store min/max bounds.
+	if (stats.count_type == CountType::COUNT_EXACT && column_stats->CanHaveNull() && !column_stats->CanHaveNoNull()) {
+		result = Value(result_type);
+		return true;
+	}
+	if (!stats.partition_row_group->MinMaxIsExact(storage_index)) {
 		return false;
 	}
 	if (column_stats->GetStatsType() == StatisticsType::NUMERIC_STATS) {
 		if (!NumericStats::HasMinMax(*column_stats)) {
-			// TODO: This also returns if an entire row group is null. In that case, we could skip/compare null
 			return false;
 		}
 	} else if (column_stats->GetStatsType() == StatisticsType::BIGNUM_STATS) {
@@ -521,7 +528,7 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 				                          *comparator, result_type, rhs)) {
 					return;
 				}
-				if (!comparator->Compare(agg_result, rhs)) {
+				if (!rhs.IsNull() && (agg_result.IsNull() || !comparator->Compare(agg_result, rhs))) {
 					agg_result = rhs;
 				}
 			}

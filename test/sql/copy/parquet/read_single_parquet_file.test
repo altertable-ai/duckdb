@@ -168,3 +168,31 @@ statement error
 SELECT * FROM read_parquet('{TEST_DIR}/this_file_does_not_exist.parquet')
 ----
 <REGEX>:.*No files found.*
+
+# All-NULL groups before and after the values do not need min/max bounds.
+statement ok
+COPY (
+    SELECT i, CASE WHEN i BETWEEN 2048 AND 4095 THEN i::INTEGER END AS n,
+           CASE WHEN i BETWEEN 2048 AND 4095 THEN i::VARCHAR END AS s, NULL::INTEGER AS missing
+    FROM range(6144) t(i) ORDER BY i
+) TO '{TEST_DIR}/null_groups.parquet' (ROW_GROUP_SIZE 2048)
+
+query IIIIIII
+SELECT min(n::BIGINT), max(n), min(s), max(s), min(missing), max(missing), count(*)
+FROM read_parquet('{TEST_DIR}/null_groups.parquet')
+----
+2048	4095	2048	4095	NULL	NULL	6144
+
+query II
+EXPLAIN SELECT min(n), max(s), max(missing), count(*) FROM read_parquet('{TEST_DIR}/null_groups.parquet')
+----
+physical_plan	<REGEX>:.*Column Data Scan.*
+
+# Rows excluded by the file filter must not contribute their extrema.
+query III
+SELECT min(n), max(n), count(*) FROM read_parquet([{
+    'filename': '{TEST_DIR}/null_groups.parquet',
+    'filter_query': 'SELECT 2500::BIGINT, 3000::BIGINT, NULL::BIT'
+}])
+----
+2500	2999	500

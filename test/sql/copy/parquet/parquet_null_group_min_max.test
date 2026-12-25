@@ -1,0 +1,42 @@
+# name: test/sql/copy/parquet/parquet_null_group_min_max.test
+# description: MIN and MAX with all-NULL Parquet row groups
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (
+    SELECT i, CASE WHEN i = 2048 THEN 'NaN'::DOUBLE WHEN i > 2048 THEN i::DOUBLE END AS x,
+           NULL::INTEGER AS missing, CASE WHEN i >= 2048 THEN {'v': i} END AS s,
+           CASE WHEN i >= 2048 THEN repeat('x', 12000) || (i % 2) END AS wide
+    FROM range(4096) t(i) ORDER BY i
+) TO '{TEST_DIR}/null_extrema.parquet' (ROW_GROUP_SIZE 2048)
+
+# NaN is a value, even when the previous group contains only NULLs.
+query II
+SELECT min(x), isnan(max(x)) FROM '{TEST_DIR}/null_extrema.parquet'
+----
+2049.0	true
+
+# The aggregate's result type survives even when no partition has a value.
+query II
+SELECT max(missing::BIGINT), typeof(max(missing::BIGINT)) FROM '{TEST_DIR}/null_extrema.parquet'
+----
+NULL	BIGINT
+
+query IIII
+SELECT min(s.v), max(s.v), min(file_row_number), max(file_row_number) FROM '{TEST_DIR}/null_extrema.parquet'
+----
+2048	4095	0	4095
+
+# After filtering, only the all-NULL group contributes.
+query III
+SELECT min(x), max(x), count(*) FROM '{TEST_DIR}/null_extrema.parquet' WHERE i < 2048
+----
+NULL	NULL	2048
+
+# A group with inexact string bounds still requires reading the values.
+query II
+SELECT right(min(wide), 1), right(max(wide), 1) FROM '{TEST_DIR}/null_extrema.parquet'
+----
+0	1
