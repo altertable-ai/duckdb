@@ -114,3 +114,20 @@ statement error
 SELECT right_grapheme('a', 9223372036854775808);
 ----
 <REGEX>:^Binder Error: No function matches.*
+
+# A byte boundary can fall inside a multibyte character. RIGHT counts code points.
+query TT
+SELECT "right"(s,n), "right"(s,9223372036854775807)
+FROM (VALUES ('ø🦆a', 2), ('ø🦆a', 3), ('ø🦆a', 4), ('ab🦆', 1), ('🦆ab', 2), ('', 1)) t(s,n)
+----
+🦆a	ø🦆a
+ø🦆a	ø🦆a
+ø🦆a	ø🦆a
+🦆	ab🦆
+ab	🦆ab
+(empty)	(empty)
+
+query II
+SELECT "right"('a' || chr(776), 1) = chr(776), right_grapheme('a' || chr(776), 1) = 'a' || chr(776)
+----
+1	1

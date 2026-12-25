@@ -8,6 +8,7 @@
 
 #include <ctype.h>
 #include <algorithm>
+#include <type_traits>
 
 namespace duckdb {
 
@@ -91,6 +92,16 @@ ScalarFunction LeftGraphemeFun::GetFunction() {
 
 template <class OP>
 static string_t RightScalarFunction(Vector &result, const string_t str, int64_t pos) {
+	if (std::is_same<OP, LeftRightUnicode>::value && pos >= 0) {
+		// A byte bound also keeps arbitrarily large counts within the substring offset range.
+		const auto size = str.GetSize();
+		const auto len = MinValue<int64_t>(size, pos);
+		if (len == size || IsAscii(str.GetData() + (size - len), len)) {
+			return SubstringASCII(result, str, -len, len);
+		}
+		return SubstringUnicode(result, str, -len, len);
+	}
+
 	int64_t num_characters = OP::template Operation<string_t, int64_t>(str);
 	if (pos >= 0) {
 		int64_t len = MinValue<int64_t>(num_characters, pos);
