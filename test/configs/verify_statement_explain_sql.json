@@ -69,6 +69,12 @@
       ]
     },
     {
+      "reason": "The generated SQL does not push a filter on a VARIANT field into the Parquet scan, so the scan writes no prefetch log",
+      "paths": [
+        "test/sql/copy/parquet/parquet_prefetch_nested.test"
+      ]
+    },
+    {
       "reason": "Generated SQL exposes a native IEJoin payload type mismatch with debug_verification_projection, reproducible with SQL export disabled",
       "paths": [
         "test/optimizer/projection_placement_results.test"
@@ -111,6 +117,12 @@
       "reason": "FIXME: the rendered SQL of a DISTINCT aggregate over a collated argument fails to rebind with a collation mismatch",
       "paths": [
         "test/sql/collate/collate_distinct_aggregate_icu.test"
+      ]
+    },
+    {
+      "reason": "The internal EXPLAIN and the generated SQL change the pipelines of the probes, so their logging context spans differ",
+      "paths": [
+        "test/sql/table_function/range_lateral_threads.test"
       ]
     }
   ]

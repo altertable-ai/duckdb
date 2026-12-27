@@ -17,6 +17,7 @@ namespace duckdb {
 class BaseStatistics;
 struct BindInfo;
 class MultiFileList;
+class PathTemplate;
 
 enum class MultiFileColumnMappingMode : uint8_t { BY_NAME, BY_FIELD_ID };
 
@@ -30,6 +31,9 @@ struct MultiFileOptions {
 	//! The maximum number of files that are opened to determine the schema - the schemas of the sampled files are
 	//! combined into one. NumericLimits<idx_t>::Maximum() samples every file
 	idx_t maximum_sample_files = 1;
+	//! A scan of at most this many files (0: none) opens all of them at bind for their exact row count and merged
+	//! column statistics, without changing the schema. Not serialized
+	idx_t maximum_files_for_stats = 0;
 	//! Whether the schemas of the sampled files are combined into a union of their columns - files are then allowed
 	//! to be missing columns of the combined schema, the way they are with union_by_name. This is how the schemas of
 	//! sampled files are combined unless the reader combines them itself
@@ -58,6 +62,9 @@ struct MultiFileOptions {
 	Value column_statistics;
 
 	case_insensitive_map_t<LogicalType> hive_types_schema;
+	//! (Optional) The path template given with "path_template": the path the files were globbed from, whose
+	//! placeholders are columns (see PathTemplate). Empty when the path is a plain glob
+	string path_template;
 
 	// Default/configurable name of the column containing the file names
 	static constexpr const char *DEFAULT_FILENAME_COLUMN = "filename";
@@ -96,11 +103,19 @@ struct MultiFileOptions {
 	DUCKDB_API void SetMaximumSampleFiles(const Identifier &key, const Value &val);
 	//! Set "maximum_sample_files" from an option value, returning false if it is not a valid count
 	DUCKDB_API bool TrySetMaximumSampleFiles(const Value &val);
+	//! Set the path template - throws if it is not a valid one
+	DUCKDB_API void SetPathTemplate(const string &path_template);
+	//! The parsed path template, or nullptr
+	DUCKDB_API shared_ptr<const PathTemplate> GetPathTemplate() const;
 	//! Whether the global schema is a union of the schemas of several files - individual files are then allowed to
 	//! be missing columns that are present in the global schema
 	bool SchemaIsUnion() const {
 		return union_by_name || (maximum_sample_files > 1 && sampled_schema_is_union);
 	}
+
+private:
+	//! "path_template", parsed - set together with it by SetPathTemplate
+	shared_ptr<const PathTemplate> parsed_path_template;
 };
 
 } // namespace duckdb

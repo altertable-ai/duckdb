@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/multi_file/path_template.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
@@ -48,6 +49,10 @@ struct MultiFileReaderInterface {
 	                                                         unique_ptr<BaseFileReaderOptions> options) = 0;
 	virtual void BindReader(ClientContext &context, vector<LogicalType> &return_types, vector<Identifier> &names,
 	                        MultiFileBindData &bind_data) = 0;
+	//! After a custom MultiFileReader::Bind, open the files for their statistics (maximum_files_for_stats) with the
+	//! reader options, which only the interface holds
+	virtual void ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) {
+	}
 	//! Combine the schemas of a set of files that were bound individually into a single schema
 	//! The default implementation combines the return types of the files by name
 	virtual void CombineSchemas(ClientContext &context, const vector<shared_ptr<BaseUnionData>> &union_data,
@@ -116,6 +121,12 @@ public:
 		return bind_data.file_options.allow_empty && bind_data.file_list->IsEmpty();
 	}
 
+	//! Whether "file_list" holds exactly "count" files. It lists at most one file past them, where counting every
+	//! file would list all of a glob's files
+	static bool HasFileCount(const MultiFileList &file_list, idx_t count) {
+		return file_list.GetFileCount(count + 1).count == count;
+	}
+
 	static unique_ptr<FunctionData> MultiFileBindInternal(ClientContext &context,
 	                                                      unique_ptr<MultiFileReader> multi_file_reader_p,
 	                                                      shared_ptr<MultiFileList> multi_file_list_p,
@@ -170,6 +181,7 @@ public:
 			}
 			result->multi_file_reader->BindOptions(result->file_options, *result->file_list, result->types,
 			                                       result->names, result->reader_bind);
+			interface.ReadFilesForStatistics(context, *result);
 			bound_on_first_file = false;
 		} else {
 			result->file_options.AutoDetectHivePartitioning(*result->file_list, context);
@@ -263,7 +275,22 @@ public:
 			}
 		}
 
-		auto file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		// with path_template, the path is a template: its placeholders are columns, and the files are those of the
+		// glob it stands for
+		shared_ptr<MultiFileList> file_list;
+		auto path_template = input.named_parameters.find("path_template");
+		if (path_template != input.named_parameters.end() && !path_template->second.IsNull() &&
+		    BooleanValue::Get(path_template->second)) {
+			auto paths = multi_file_reader->ParseFileList(input.inputs[0]);
+			if (paths.size() != 1) {
+				throw BinderException("path_template requires exactly one path");
+			}
+			file_options.SetPathTemplate(paths[0].path);
+			vector<string> globs {file_options.GetPathTemplate()->GetGlob()};
+			file_list = multi_file_reader->CreateFileList(context, globs, glob_input);
+		} else {
+			file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		}
 
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
@@ -276,6 +303,13 @@ public:
 				continue;
 			}
 			throw NotImplementedException("Unimplemented option %s", kv.first);
+		}
+		if (!file_options.path_template.empty()) {
+			if (file_options.hive_partitioning) {
+				throw BinderException("path_template cannot be combined with hive_partitioning");
+			}
+			// the template says which folders hold values
+			file_options.auto_detect_hive_partitioning = false;
 		}
 		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), return_types, names,
 		                             std::move(file_options), std::move(options), std::move(interface));
@@ -525,7 +559,7 @@ public:
 	static bool TryOpenNextFile(ClientContext &context, const MultiFileBindData &bind_data,
 	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock) {
 		if (!parallel_lock.owns_lock()) {
-			throw InternalException("parallel_lock is not held in TryOpenNextFile, this should not happen");
+			InternalException::Throw("parallel_lock is not held in TryOpenNextFile, this should not happen");
 		}
 
 		const auto file_lookahead_limit = TaskScheduler::GetScheduler(context).NumberOfThreads();
@@ -720,7 +754,7 @@ public:
 				if (current_reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
 					job.reader = current_reader_data.reader;
 					if (!job.reader) {
-						throw InternalException("MultiFileReader was moved");
+						InternalException::Throw("MultiFileReader was moved");
 					}
 					// The current reader has data left to be scanned
 					job.reader_data = current_reader_data;
@@ -826,6 +860,15 @@ public:
 
 		// before instantiating a scan trigger a dynamic filter pushdown if possible
 		auto new_list = MultiFileFilterPushdown(context, bind_data, input.column_indexes, input.filters);
+		// optionally apply sampling pushdown after filter pruning, before any readers open
+		if (input.sample_options) {
+			auto &candidate_list = new_list ? *new_list : *bind_data.file_list;
+			auto sampled_list = bind_data.multi_file_reader->SamplePushdown(
+			    context, candidate_list, bind_data.file_options, *input.sample_options);
+			if (sampled_list) {
+				new_list = std::move(sampled_list);
+			}
+		}
 		if (new_list) {
 			result = make_uniq<MultiFileGlobalState>(std::move(new_list));
 		} else {
@@ -844,7 +887,7 @@ public:
 			for (auto &reader : bind_data.union_readers) {
 				result->readers.push_back(make_uniq<MultiFileReaderData>(reader));
 			}
-			if (result->readers.size() != file_list.GetTotalFileCount()) {
+			if (!HasFileCount(file_list, result->readers.size())) {
 				result->readers.clear();
 			}
 		} else if (bind_data.initial_reader) {
@@ -868,12 +911,12 @@ public:
 			file_list.Scan(result->file_list_scan, file_name);
 			if (reader_data->union_data) {
 				if (file_name.path != reader_data->union_data->GetFileName()) {
-					throw InternalException("Mismatch in filename order and union reader order in multi file scan");
+					InternalException::Throw("Mismatch in filename order and union reader order in multi file scan");
 				}
 			} else {
 				D_ASSERT(reader_data->reader);
 				if (file_name.path != reader_data->reader->GetFileName()) {
-					throw InternalException("Mismatch in filename order and reader order in multi file scan");
+					InternalException::Throw("Mismatch in filename order and reader order in multi file scan");
 				}
 				auto init_result = InitializeReader(*reader_data, bind_data, input.column_indexes, input.filters,
 				                                    context, file_idx, *result);
@@ -910,7 +953,7 @@ public:
 				if (col_idx.IsVirtualColumn()) {
 					auto entry = bind_data.virtual_columns.find(column_id);
 					if (entry == bind_data.virtual_columns.end()) {
-						throw InternalException("MultiFileReader - virtual column definition not found");
+						InternalException::Throw("MultiFileReader - virtual column definition not found");
 					}
 					result->scanned_types.emplace_back(entry->second.type);
 				} else {
@@ -929,7 +972,7 @@ public:
 		auto &gstate = input.global_state->Cast<MultiFileGlobalState>();
 		if (data.finalize_batch_index.IsValid()) {
 			if (input.partition_info.RequiresPartitionColumns()) {
-				throw InternalException("Cannot get partition columns for FinalizeScan output");
+				InternalException::Throw("Cannot get partition columns for FinalizeScan output");
 			}
 			return OperatorPartitionData(data.finalize_batch_index.GetIndex());
 		}
@@ -968,8 +1011,8 @@ public:
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
-			return data_p.HandleBlocked(res) ? MultiFileDecodeResult::RETURN_TO_CALLER
-			                                 : MultiFileDecodeResult::CONTINUE;
+			return data_p.HandleBlocked(context, res) ? MultiFileDecodeResult::RETURN_TO_CALLER
+			                                          : MultiFileDecodeResult::CONTINUE;
 		}
 
 		output.SetChildCardinality(scan_chunk.size());
@@ -1026,7 +1069,7 @@ public:
 			auto &job = *lstate.job;
 			auto scheduled = job.reader->ScheduleIO(context, *gstate.global_state, *job.scan_state);
 			lstate.job_state = MultiFileJobState::DECODE;
-			if (scheduled.GetResultType() == AsyncResultType::BLOCKED && input.HandleBlocked(scheduled)) {
+			if (scheduled.GetResultType() == AsyncResultType::BLOCKED && input.HandleBlocked(context, scheduled)) {
 				return ScanReadAheadAcquire::PARKED;
 			}
 		}
@@ -1139,16 +1182,37 @@ public:
 		return result;
 	}
 
+	//! Whether a column and its nested fields read the file fields of the same name
+	static bool KeepsFileNames(const MultiFileColumnDefinition &column) {
+		if (!column.identifier.IsNull() && (column.identifier.type().id() != LogicalTypeId::VARCHAR ||
+		                                    column.identifier.GetValue<string>() != column.name.GetIdentifierName())) {
+			return false;
+		}
+		for (auto &child : column.children) {
+			if (!KeepsFileNames(child)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	//! Whether the "schema" option maps the named output column onto the file column of the same name
+	static bool SchemaKeepsFileNames(const vector<MultiFileColumnDefinition> &schema, const Identifier &col_name) {
+		for (auto &column : schema) {
+			if (column.name == col_name) {
+				return KeepsFileNames(column);
+			}
+		}
+		return false;
+	}
+
 	static unique_ptr<BaseStatistics> MultiFileScanStatsInternal(ClientContext &context,
 	                                                             TableFunctionGetStatisticsInput &input) {
 		auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
 		auto &column_index = input.column_index;
 
-		if (!bind_data.initial_reader) {
-			// no reader
-			return nullptr;
-		}
-		// scanning single file and we have the metadata read already
+		// a scan whose schema was given opens no file at bind - the column_statistics option below still applies
+		const bool opened_a_file = bind_data.initial_reader != nullptr;
 		if (column_index.IsVirtualColumn()) {
 			return nullptr;
 		}
@@ -1158,7 +1222,7 @@ public:
 		auto &file_row_number_idx = bind_data.reader_bind.file_row_number_idx;
 		if (file_row_number_idx.IsValid() && file_row_number_idx.GetIndex() == primary_index) {
 			// the column is read from the row number virtual column of the reader
-			if (bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES) {
+			if (!opened_a_file || bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES) {
 				return nullptr;
 			}
 			return bind_data.initial_reader->GetVirtualColumnStatistics(
@@ -1190,26 +1254,65 @@ public:
 			// A physical shadow's bounds do not describe the generated path. Explicit scan statistics above still do.
 			return nullptr;
 		}
+		if (!bind_data.file_options.schema.empty() && !SchemaKeepsFileNames(bind_data.file_options.schema, col_name)) {
+			// The files' statistics are looked up by output name, not through the schema's column mapping
+			return nullptr;
+		}
+		if (!opened_a_file && bind_data.union_readers.empty()) {
+			return nullptr;
+		}
 		// NOTE: we do not want to parse the file metadata for the sole purpose of getting column statistics
 		const bool multiple_files = bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES;
-		if (multiple_files && !bind_data.file_options.union_by_name) {
-			// multiple files, but no union_by_name: no luck!
+		// multiple files: only if every file was opened at bind (union_by_name, maximum_sample_files or
+		// maximum_files_for_stats)
+		if (multiple_files && !HasFileCount(*bind_data.file_list, bind_data.union_readers.size())) {
 			return nullptr;
 		}
-		auto result = bind_data.initial_reader->GetStatistics(context, col_name);
-		if (result && !bind_data.file_options.bound_schema.empty() &&
-		    !bind_data.MatchesPhysicalColumn(primary_index, col_name, result->GetType())) {
-			// Check the whole root before interpreting an extracted child's positional statistics.
-			return nullptr;
-		}
-		if (result && multiple_files) {
-			for (idx_t i = 1; i < bind_data.union_readers.size(); i++) {
-				auto &union_reader = *bind_data.union_readers[i];
-				auto stats = union_reader.GetStatistics(context, col_name);
-				if (!stats || result->GetType() != stats->GetType()) {
+		auto get_statistics = [&](BaseUnionData &reader) {
+			unique_ptr<BaseStatistics> stats;
+			try {
+				stats = reader.GetStatistics(context, col_name);
+			} catch (std::exception &ex) {
+				// statistics that cannot be decoded just mean there are none - the data itself may still read fine
+				if (ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
+					throw;
+				}
+				return unique_ptr<BaseStatistics>();
+			}
+			if (stats && (stats->GetType() != bind_data.types[primary_index] ||
+			              (!bind_data.file_options.bound_schema.empty() &&
+			               !bind_data.MatchesPhysicalColumn(primary_index, col_name, stats->GetType())))) {
+				// Positional child statistics require the physical root to match the scan's output layout.
+				return unique_ptr<BaseStatistics>();
+			}
+			return stats;
+		};
+		unique_ptr<BaseStatistics> result;
+		if (multiple_files) {
+			for (auto &union_reader : bind_data.union_readers) {
+				auto rows = union_reader->TryGetCardinalityEstimate();
+				if (rows.IsValid() && rows.GetIndex() == 0) {
+					// an empty file has no statistics, and no values the merged bounds must cover
+					continue;
+				}
+				auto stats = get_statistics(*union_reader);
+				if (!stats) {
 					return nullptr;
 				}
-				result->Merge(*stats);
+				if (!result) {
+					result = std::move(stats);
+				} else {
+					result->Merge(*stats);
+				}
+			}
+		} else {
+			result = bind_data.initial_reader ? bind_data.initial_reader->GetStatistics(context, col_name)
+			                                  : bind_data.union_readers[0]->GetStatistics(context, col_name);
+			if (result && (result->GetType() != bind_data.types[primary_index] ||
+			               (!bind_data.file_options.bound_schema.empty() &&
+			                !bind_data.MatchesPhysicalColumn(primary_index, col_name, result->GetType())))) {
+				// Check the whole root before interpreting an extracted child's positional statistics.
+				return nullptr;
 			}
 		}
 		if (!result || !column_index.IsPushdownExtract()) {
@@ -1290,8 +1393,13 @@ public:
 		if (file_list_cardinality_estimate) {
 			return file_list_cardinality_estimate;
 		}
-		if (data.file_options.union_by_name) {
-			// for UNION BY NAME - check if we can get a cardinality estimate from the (already opened) union readers
+		// a single file opened at bind for its schema keeps the format's own estimate (e.g. explicit_cardinality);
+		// files opened for their statistics alone (ReadFilesForStatistics after a custom Bind) are counted here
+		const bool opened_for_statistics =
+		    data.file_options.union_by_name || data.union_readers.size() > 1 || !data.initial_reader;
+		if (!data.union_readers.empty() && opened_for_statistics &&
+		    HasFileCount(*data.file_list, data.union_readers.size())) {
+			// check if we can get a cardinality estimate from the (already opened) union readers
 			bool has_exact_cardinality = true;
 			idx_t cardinality = 0;
 			for (auto &union_data : data.union_readers) {
@@ -1303,7 +1411,15 @@ public:
 				cardinality += file_cardinality.GetIndex();
 			}
 			if (has_exact_cardinality) {
-				return make_uniq<NodeStatistics>(cardinality);
+				// the files' totals are the estimate; the maximum is what the format proves the scan reads, as a
+				// footer's total is not checked against the rows it holds
+				auto result = make_uniq<NodeStatistics>(cardinality);
+				auto format_stats = data.interface->GetCardinality(context, data, data.union_readers.size());
+				if (format_stats && format_stats->has_max_cardinality) {
+					result->has_max_cardinality = true;
+					result->max_cardinality = format_stats->max_cardinality;
+				}
+				return result;
 			}
 		}
 		// get the file count - for >500 files we allow an estimate

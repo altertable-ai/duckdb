@@ -300,7 +300,9 @@
       {
         "id": 104,
         "name": "repeatable",
-        "type": "bool"
+        "type": "bool",
+        "version": "v2.0.0",
+        "deserialize_default": "result->seed.IsValid()"
       },
       {
         "id": 105,
@@ -550,7 +552,12 @@
       "expression",
       "category"
     ],
-    "pointer_type": "none"
+    "pointer_type": "none",
+    "finalize_deserialization": [
+      "if (result.Generated() && !result.HasGeneratedExpression()) {",
+      "\tthrow SerializationException(\"Failed to deserialize: generated column has no expression\");",
+      "}"
+    ]
   },
   {
     "class": "ColumnList",
@@ -759,7 +766,17 @@
         "id": 113,
         "name": "bound_schema",
         "type": "vector<MultiFileColumnDefinition>"
+      },
+      {
+        "id": 114,
+        "name": "path_template",
+        "type": "string"
       }
+    ],
+    "finalize_deserialization": [
+      "if (!result.path_template.empty()) {",
+      "\tresult.SetPathTemplate(result.path_template);",
+      "}"
     ],
     "pointer_type": "none"
   },
@@ -1262,6 +1279,9 @@
     "methods": {
       "Verify": []
     },
+    "finalize_deserialization": [
+      "deserializer.CheckAllowed(result.kind);"
+    ],
     "pointer_type": "none"
   },
   {

@@ -85,10 +85,14 @@ struct TableFunctionFileInitInput {
 	//! (Optional) The virtual columns among the column indexes, as a map of the index they are projected in to the
 	//! virtual column id wanted there. A virtual column gets an index of its own, past the columns the function bound
 	optional_ptr<const unordered_map<column_t, column_t>> virtual_columns;
-	//! The index of the file this function reads within the scan, and the number of files the scan reads in total.
+	//! The index of the file this function reads within the scan, and the files the scan reads.
 	//! TableFunctionInitInput::op is the operator all those files are read for
 	optional_idx file_index;
-	idx_t file_count = 1;
+	optional_ptr<const MultiFileList> file_list;
+
+	//! The number of files the scan reads. Counting them lists every file of a glob, so only call this when the count
+	//! is needed: a scan stopped early by a LIMIT would otherwise wait for the whole listing
+	DUCKDB_API idx_t GetFileCount() const;
 
 	//! The multi-file input of an initialization - an empty one when the function is not read as part of a
 	//! multi-file scan
@@ -292,18 +296,21 @@ public:
 	TableFunction function;
 	//! The bind data of the wrapped function for this file
 	shared_ptr<FunctionData> bind_data;
-	//! The names/types the wrapped function bound to for this file
+	//! The names/types the wrapped function bound to for this file - follow any change to the names with
+	//! name_index.Build(names)
 	vector<Identifier> names;
 	vector<LogicalType> types;
+	//! The position of each of the names, for the statistics of a column - built with them in BindFunction
+	ColumnNameIndex name_index;
 	//! The cardinality estimate of the wrapped function for this file (if it has one)
 	optional_idx cardinality;
 	//! The virtual columns that are read, as a map of the index they are projected in to their virtual column id
 	unordered_map<column_t, column_t> virtual_columns;
 	//! The key-value metadata the wrapped function reported for this file
 	InsertionOrderPreservingMap<Value> metadata;
-	//! The operator this file is scanned for, and the number of files that scan reads
+	//! The operator this file is scanned for, and the files that scan reads
 	optional_ptr<const PhysicalOperator> scan_op;
-	idx_t scan_file_count = 1;
+	optional_ptr<const MultiFileList> scan_file_list;
 
 public:
 	//! The state of the wrapped function for this file, if it has been initialized
@@ -415,6 +422,7 @@ public:
 	                MultiFileBindData &bind_data) override;
 	void CombineSchemas(ClientContext &context, const vector<shared_ptr<BaseUnionData>> &union_data, bool union_by_name,
 	                    vector<LogicalType> &return_types, vector<Identifier> &names) override;
+	void ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) override;
 	void FinalizeBindData(MultiFileBindData &multi_file_data) override;
 	void GetVirtualColumns(ClientContext &context, MultiFileBindData &bind_data, virtual_column_map_t &result) override;
 	unique_ptr<GlobalTableFunctionState> InitializeGlobalState(ClientContext &context, MultiFileBindData &bind_data,
