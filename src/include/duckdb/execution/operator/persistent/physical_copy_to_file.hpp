@@ -99,7 +99,6 @@ public:
 	bool ParallelSink() const override {
 		return per_thread_output || partition_output || parallel;
 	}
-	idx_t SinkThreadMemory(ClientContext &context) const override;
 
 public:
 	//===--------------------------------------------------------------------===//
